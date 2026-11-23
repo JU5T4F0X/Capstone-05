@@ -16,6 +16,7 @@ declare global {
           onClose?: () => void;
         }
       ) => void;
+      hide?: () => void;
     };
   }
 }
@@ -117,6 +118,7 @@ export function bukaPopupBayar(snapToken: string): Promise<'success' | 'pending'
       resolve('error');
       return;
     }
+
     window.snap.pay(snapToken, {
       onSuccess: () => resolve('success'),
       onPending: () => resolve('pending'),

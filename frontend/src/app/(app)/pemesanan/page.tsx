@@ -791,6 +791,8 @@ function PemesananContent() {
 
   // Bayar booking yang berstatus pending dari riwayat (Online via Midtrans Snap & Simulasi)
   const handlePayPendingBooking = async (booking: any) => {
+    if (isProcessing) return;
+
     const rawId = booking.pemesananId || booking.id;
     const cleanId = typeof rawId === 'string' && rawId.includes('BOK-')
       ? parseInt(rawId.split('BOK-')[1].replace(/^0+/, ''), 10)
@@ -821,7 +823,7 @@ function PemesananContent() {
         amount,
       });
 
-      // 3. Tampilkan popup gateway resmi Midtrans Snap
+      // 3. Tampilkan popup gateway resmi Midtrans Snap (pastikan instance lama bersih)
       const hasilPopup = await bukaPopupBayar(snapToken);
 
       // 4. Verifikasi status pembayaran dari backend
@@ -2820,24 +2822,27 @@ function PemesananContent() {
                       {b.status === 'pending' && (
                         <button
                           type="button"
+                          disabled={isProcessing}
                           onClick={() => handlePayPendingBooking(b)}
                           style={{
                             padding: '8px 14px',
                             borderRadius: '8px',
-                            backgroundColor: '#183629',
+                            backgroundColor: isProcessing ? '#64748B' : '#183629',
                             color: '#FAF8F5',
                             fontSize: '12px',
                             fontWeight: 700,
                             border: 'none',
-                            cursor: 'pointer',
+                            cursor: isProcessing ? 'not-allowed' : 'pointer',
                             display: 'flex',
                             alignItems: 'center',
                             gap: '6px',
-                            boxShadow: '0 2px 6px rgba(24, 54, 41, 0.2)'
+                            boxShadow: '0 2px 6px rgba(24, 54, 41, 0.2)',
+                            opacity: isProcessing ? 0.75 : 1,
+                            transition: 'all 0.2s ease',
                           }}
                         >
-                          <CreditCard size={14} />
-                          <span>Bayar Sekarang</span>
+                          {isProcessing ? <Loader2 size={14} className="animate-spin" /> : <CreditCard size={14} />}
+                          <span>{isProcessing ? 'Menyiapkan...' : 'Bayar Sekarang'}</span>
                         </button>
                       )}
 
@@ -4195,7 +4200,9 @@ function PemesananContent() {
               </div>
               <button
                 type="button"
-                onClick={() => setPendingPaymentModalOpen(false)}
+                onClick={() => {
+                  setPendingPaymentModalOpen(false);
+                }}
                 style={{
                   background: 'none',
                   border: 'none',
@@ -4411,7 +4418,9 @@ function PemesananContent() {
               </div>
               <button
                 type="button"
-                onClick={() => setNoticeDialog({ ...noticeDialog, isOpen: false })}
+                onClick={() => {
+                  setNoticeDialog({ ...noticeDialog, isOpen: false });
+                }}
                 style={{
                   background: 'none',
                   border: 'none',
@@ -4457,7 +4466,9 @@ function PemesananContent() {
               <div style={{ marginTop: '22px', display: 'flex', justifyContent: 'flex-end' }}>
                 <button
                   type="button"
-                  onClick={() => setNoticeDialog({ ...noticeDialog, isOpen: false })}
+                  onClick={() => {
+                    setNoticeDialog({ ...noticeDialog, isOpen: false });
+                  }}
                   style={{
                     backgroundColor: '#183629',
                     color: '#FAF8F5',
