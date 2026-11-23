@@ -74,4 +74,43 @@ class SesiBermain extends Model
 
         return true;
     }
+
+    /**
+     * Hitung waktu penutupan sesi / waktu berakhirnya permainan.
+     */
+    public function getSessionEndDateTime(): \Carbon\Carbon
+    {
+        if ($this->tanggal_permainan && $this->waktu_selesai) {
+            $dateStr = $this->tanggal_permainan instanceof \Carbon\Carbon 
+                ? $this->tanggal_permainan->format('Y-m-d') 
+                : substr((string) $this->tanggal_permainan, 0, 10);
+            return \Carbon\Carbon::parse($dateStr . ' ' . $this->waktu_selesai);
+        }
+        return $this->updated_at ?? now();
+    }
+
+    /**
+     * Dapatkan deadline batas akhir pengeditan/revisi skor (24 jam pasca sesi selesai).
+     */
+    public function getScoreLockDeadline(): \Carbon\Carbon
+    {
+        return $this->getSessionEndDateTime()->copy()->addHours(24);
+    }
+
+    /**
+     * Cek apakah skor dalam sesi ini masih boleh diedit / direvisi oleh admin (maksimal 24 jam pasca selesai).
+     */
+    public function isScoreEditable(): bool
+    {
+        return now()->lessThanOrEqualTo($this->getScoreLockDeadline());
+    }
+
+    /**
+     * Dapatkan sisa waktu dalam detik sebelum skor terkunci permanen.
+     */
+    public function getScoreLockRemainingSeconds(): int
+    {
+        $deadline = $this->getScoreLockDeadline();
+        return max(0, now()->diffInSeconds($deadline, false));
+    }
 }

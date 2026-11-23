@@ -41,8 +41,10 @@ class JadwalController extends Controller
             $eventQuery->where('tanggal_event', $dateFilter);
         }
 
-        $events = $eventQuery->orderBy('tanggal_event', 'asc')
-                             ->orderBy('waktu_mulai', 'asc')
+        $sortOrder = strtolower($request->input('sort_order', 'desc')) === 'asc' ? 'asc' : 'desc';
+        $events = $eventQuery->orderBy('tanggal_event', $sortOrder)
+                             ->orderBy('waktu_mulai', $sortOrder)
+                             ->orderBy('id', $sortOrder)
                              ->get();
 
         $jadwalEvents = $events->map(function ($event) {

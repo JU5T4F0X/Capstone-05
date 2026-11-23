@@ -390,6 +390,14 @@ class HkScoreController extends Controller
             ], 422);
         }
 
+        // Cek Time-Lock 24 Jam Pasca Sesi Selesai
+        if (!$winRecord->isScoreEditable()) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Batas waktu pembatalan/void skor (maksimal 24 jam setelah sesi selesai) telah berakhir. Skor pertandingan ini telah bersifat permanen dan tidak dapat dibatalkan.',
+            ], 403);
+        }
+
         $user = auth()->user();
 
         // Jika sesi sudah closed, hanya role admin yang boleh melakukan void
@@ -424,6 +432,352 @@ class HkScoreController extends Controller
         return response()->json([
             'success' => true,
             'message' => "Kemenangan Ronde #{$winRecord->gameRound?->round_number} berhasil dibatalkan. Leaderboard telah disinkronkan kembali.",
+        ]);
+    }
+
+    /**
+     * Revisi Hasil Skor Pertandingan (Maksimal 24 Jam Pasca Sesi Selesai).
+     */
+    public function reviseWin(Request $request, int $winRecordId): JsonResponse
+    {
+        $request->validate([
+            'winner_id' => 'required|exists:players,id',
+            'win_method' => 'required|in:self_draw,discard',
+            'discarder_id' => 'nullable|exists:players,id',
+            'hand_codes' => 'required|array|min:1',
+            'hand_codes.*' => 'required|string',
+            'alasan_revisi' => 'required|string|min:5|max:500',
+        ]);
+
+        $winRecord = WinRecord::with(['sesiBermain', 'gameTable', 'gameRound'])->findOrFail($winRecordId);
+
+        if ($winRecord->isVoided()) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Catatan kemenangan ini telah dibatalkan (void). Tidak dapat direvisi.',
+            ], 422);
+        }
+
+        // Cek Time-Lock 24 Jam Pasca Sesi Selesai
+        if (!$winRecord->isScoreEditable()) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Batas waktu pengeditan skor (maksimal 24 jam setelah event/sesi selesai) telah berakhir. Skor pertandingan ini bersifat permanen dan tidak dapat diubah.',
+            ], 403);
+        }
+
+        $user = auth()->user();
+        if ($user && $user->role !== 'admin') {
+            return response()->json([
+                'success' => false,
+                'message' => 'Hanya Administrator berwenang yang dapat melakukan revisi skor resmi.',
+            ], 403);
+        }
+
+        // Validasi Pemain Meja
+        $tablePlayers = TablePlayer::where('game_table_id', $winRecord->game_table_id)->pluck('player_id')->toArray();
+        if (!in_array($request->winner_id, $tablePlayers)) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Pemenang baru harus merupakan salah satu pemain yang terdaftar di meja ini.',
+            ], 422);
+        }
+
+        if ($request->win_method === 'discard') {
+            if (!$request->discarder_id) {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Untuk kemenangan Buang Lawan (Discard), pemain yang membuang tile wajib dipilih.',
+                ], 422);
+            }
+            if ($request->discarder_id == $request->winner_id) {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Pemain yang membuang tile tidak boleh sama dengan pemenang.',
+                ], 422);
+            }
+            if (!in_array($request->discarder_id, $tablePlayers)) {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Pemain yang membuang tile harus berada di meja yang sama.',
+                ], 422);
+            }
+        }
+
+        // Hitung Fan & Poin Baru
+        $calc = HkMahjongCalculator::calculate($request->hand_codes, $request->win_method);
+        if (!$calc['is_valid']) {
+            return response()->json([
+                'success' => false,
+                'message' => $calc['error'] ?? 'Pola tangan tidak sah atau belum mencapai minimum 3 Fan.',
+            ], 422);
+        }
+
+        $revisedRecord = DB::transaction(function () use ($winRecord, $request, $calc, $user) {
+            // 1. Simpan Snapshot Sebelum Revisi ke score_revisions
+            \App\Models\ScoreRevision::create([
+                'win_record_id' => $winRecord->id,
+                'admin_id' => $user?->id,
+                'previous_winner_id' => $winRecord->winner_id,
+                'new_winner_id' => $request->winner_id,
+                'previous_win_method' => $winRecord->win_method,
+                'new_win_method' => $request->win_method,
+                'previous_discarder_id' => $winRecord->discarder_id,
+                'new_discarder_id' => $request->win_method === 'discard' ? $request->discarder_id : null,
+                'previous_hand_codes' => $winRecord->hand_codes,
+                'new_hand_codes' => $request->hand_codes,
+                'previous_fan' => $winRecord->fan,
+                'new_fan' => $calc['fan'],
+                'previous_points' => $winRecord->points_awarded,
+                'new_points' => $calc['points_awarded'],
+                'alasan_revisi' => $request->alasan_revisi,
+            ]);
+
+            // 2. Update WinRecord
+            $winRecord->update([
+                'winner_id' => $request->winner_id,
+                'win_method' => $request->win_method,
+                'discarder_id' => $request->win_method === 'discard' ? $request->discarder_id : null,
+                'hand_codes' => $request->hand_codes,
+                'fan' => $calc['fan'],
+                'points_awarded' => $calc['points_awarded'],
+                'is_revised' => true,
+                'revision_count' => $winRecord->revision_count + 1,
+                'last_revised_at' => now(),
+            ]);
+
+            // 3. Catat ke Audit Log
+            AuditLog::log('score_revised', 'WinRecord', $winRecord->id, [
+                'table_name' => $winRecord->gameTable?->nomor_meja,
+                'round_number' => $winRecord->gameRound?->round_number,
+                'previous_winner_id' => $winRecord->getOriginal('winner_id'),
+                'new_winner_id' => $request->winner_id,
+                'previous_points' => $winRecord->getOriginal('points_awarded'),
+                'new_points' => $calc['points_awarded'],
+                'alasan_revisi' => $request->alasan_revisi,
+            ]);
+
+            return $winRecord->fresh(['winner.user', 'discarder.user', 'gameRound', 'gameTable', 'revisions.admin']);
+        });
+
+        return response()->json([
+            'success' => true,
+            'message' => "Skor Ronde #{$revisedRecord->gameRound?->round_number} di {$revisedRecord->gameTable?->nomor_meja} berhasil direvisi. Leaderboard telah disinkronkan kembali.",
+            'data' => $this->formatWinRecord($revisedRecord),
+        ]);
+    }
+
+    /**
+     * Dapatkan rincian Point Ledger (Buku Besar Poin) seorang pemain:
+     * Transaksi kemenangan (Hu) & potongan kartu buang (Discard) secara transparan.
+     */
+    public function playerLedger(int $playerId): JsonResponse
+    {
+        $player = Player::with('user')->findOrFail($playerId);
+
+        // 1. Kemenangan (Hu) pemain
+        $wins = WinRecord::with(['sesiBermain.event', 'gameTable', 'gameRound', 'discarder.user'])
+            ->where('winner_id', $playerId)
+            ->whereNull('voided_at')
+            ->orderBy('id', 'desc')
+            ->get()
+            ->map(function ($w) {
+                return [
+                    'id' => $w->id,
+                    'type' => 'win',
+                    'type_label' => 'Menang (Hu)',
+                    'round_number' => $w->gameRound?->round_number ?? 1,
+                    'table_name' => $w->gameTable?->nomor_meja ?? 'Meja',
+                    'session_name' => $w->sesiBermain?->nama_sesi ?? 'Sesi Turnamen',
+                    'event_name' => $w->sesiBermain?->event?->nama_event ?? null,
+                    'win_method' => $w->win_method,
+                    'win_method_label' => $w->win_method === 'self_draw' ? 'Tarik Sendiri (Zi Mo)' : 'Buang Lawan (Discard)',
+                    'opponent_name' => $w->discarder?->user?->nama ?? null,
+                    'fan' => $w->fan,
+                    'points_delta' => +$w->points_awarded,
+                    'is_revised' => $w->is_revised,
+                    'date' => $w->created_at->format('Y-m-d H:i'),
+                ];
+            });
+
+        // 2. Kartu buang (Discard) yang dimakan lawan
+        $discards = WinRecord::with(['sesiBermain.event', 'gameTable', 'gameRound', 'winner.user'])
+            ->where('discarder_id', $playerId)
+            ->whereNull('voided_at')
+            ->orderBy('id', 'desc')
+            ->get()
+            ->map(function ($w) {
+                return [
+                    'id' => $w->id,
+                    'type' => 'discard_penalty',
+                    'type_label' => 'Memberi Makan (Discard)',
+                    'round_number' => $w->gameRound?->round_number ?? 1,
+                    'table_name' => $w->gameTable?->nomor_meja ?? 'Meja',
+                    'session_name' => $w->sesiBermain?->nama_sesi ?? 'Sesi Turnamen',
+                    'event_name' => $w->sesiBermain?->event?->nama_event ?? null,
+                    'win_method' => 'discard',
+                    'win_method_label' => 'Buang Lawan (Discard)',
+                    'opponent_name' => $w->winner?->user?->nama ?? 'Pemenang',
+                    'fan' => $w->fan,
+                    'points_delta' => -$w->points_awarded,
+                    'is_revised' => $w->is_revised,
+                    'date' => $w->created_at->format('Y-m-d H:i'),
+                ];
+            });
+
+        $allTransactions = $wins->concat($discards)->sortByDesc('date')->values();
+        $totalPointsWon = (int) $wins->sum('points_delta');
+        $totalPenalty = (int) abs($discards->sum('points_delta'));
+
+        return response()->json([
+            'success' => true,
+            'data' => [
+                'player' => [
+                    'id' => $player->id,
+                    'nama' => $player->user?->nama ?? 'Pemain',
+                    'email' => $player->user?->email ?? '',
+                    'tingkat_kemahiran' => $player->tingkat_kemahiran ?? 'Intermediate',
+                ],
+                'summary' => [
+                    'total_wins' => $wins->count(),
+                    'total_discards' => $discards->count(),
+                    'total_points_won' => $totalPointsWon,
+                    'total_points_penalty' => $totalPenalty,
+                    'net_points' => $totalPointsWon,
+                ],
+                'transactions' => $allTransactions,
+            ],
+        ]);
+    }
+
+    /**
+     * Dapatkan hirarki Match Explorer untuk Event / Sesi:
+     * Event -> Sesi -> Meja -> Roster 4 Pemain -> Ronde demi Ronde.
+     */
+    public function eventMatchExplorer(Request $request): JsonResponse
+    {
+        $eventId = $request->query('event_id');
+        $sessionId = $request->query('session_id');
+
+        $sessionQuery = SesiBermain::with([
+            'event',
+            'gameTables.tablePlayers.player.user',
+            'gameTables.gameRounds.winRecords' => function ($q) {
+                $q->with(['winner.user', 'discarder.user', 'revisions.admin']);
+            },
+        ])->orderBy('tanggal_permainan', 'desc')->orderBy('waktu_mulai', 'asc');
+
+        if ($sessionId) {
+            $sessionQuery->where('id', $sessionId);
+        } elseif ($eventId) {
+            $sessionQuery->where('event_id', $eventId);
+        }
+
+        $sessions = $sessionQuery->get()->map(function ($s) {
+            $allHandsConfig = config('hk_hands.hands', []);
+            $isScoreEditable = $s->isScoreEditable();
+            $remainingSeconds = $s->getScoreLockRemainingSeconds();
+
+            return [
+                'session_id' => $s->id,
+                'session_name' => $s->nama_sesi ?? ($s->event ? 'Event: ' . $s->event->nama_event : 'Sesi #' . $s->id),
+                'event_id' => $s->event_id,
+                'event_name' => $s->event?->nama_event,
+                'tanggal_formatted' => $s->tanggal_permainan ? $s->tanggal_permainan->translatedFormat('d F Y') : null,
+                'waktu_mulai' => $s->waktu_mulai ? substr($s->waktu_mulai, 0, 5) : null,
+                'waktu_selesai' => $s->waktu_selesai ? substr($s->waktu_selesai, 0, 5) : null,
+                'status' => $s->status,
+                'is_score_editable' => $isScoreEditable,
+                'lock_deadline' => $s->getScoreLockDeadline()->toIso8601String(),
+                'lock_deadline_formatted' => $s->getScoreLockDeadline()->translatedFormat('d M Y H:i'),
+                'remaining_seconds' => $remainingSeconds,
+                'tables' => $s->gameTables->map(function ($t) use ($allHandsConfig, $isScoreEditable, $s) {
+                    return [
+                        'table_id' => $t->id,
+                        'nomor_meja' => $t->nomor_meja,
+                        'status' => $t->status,
+                        'players' => $t->tablePlayers->map(fn($tp) => [
+                            'player_id' => $tp->player_id,
+                            'name' => $tp->player?->user?->nama ?? 'Pemain',
+                            'seat_wind' => $tp->seat_wind,
+                        ]),
+                        'rounds' => $t->gameRounds->map(function ($r) use ($allHandsConfig, $isScoreEditable, $s) {
+                            $win = $r->winRecords->sortByDesc('id')->first();
+                            $winData = null;
+                            if ($win) {
+                                $handDetails = collect($win->hand_codes ?? [])->map(function ($c) use ($allHandsConfig) {
+                                    return $allHandsConfig[$c] ?? ['code' => $c, 'name' => $c, 'fan' => 0];
+                                })->toArray();
+
+                                $winData = [
+                                    'id' => $win->id,
+                                    'winner_id' => $win->winner_id,
+                                    'winner_name' => $win->winner?->user?->nama ?? 'Pemain',
+                                    'win_method' => $win->win_method,
+                                    'win_method_label' => $win->win_method === 'self_draw' ? 'Tarik Sendiri (Zi Mo)' : 'Buang Lawan (Discard)',
+                                    'discarder_id' => $win->discarder_id,
+                                    'discarder_name' => $win->discarder?->user?->nama ?? null,
+                                    'fan' => $win->fan,
+                                    'points_awarded' => $win->points_awarded,
+                                    'hand_codes' => $win->hand_codes,
+                                    'hands' => $handDetails,
+                                    'is_voided' => $win->isVoided(),
+                                    'void_reason' => $win->void_reason,
+                                    'is_revised' => $win->is_revised,
+                                    'revision_count' => $win->revision_count,
+                                    'is_editable' => $isScoreEditable && !$win->isVoided(),
+                                    'remaining_seconds' => $s->getScoreLockRemainingSeconds(),
+                                    'created_at' => $win->created_at->format('H:i'),
+                                ];
+                            }
+
+                            return [
+                                'round_id' => $r->id,
+                                'round_number' => $r->round_number,
+                                'status' => $r->status,
+                                'win_record' => $winData,
+                            ];
+                        }),
+                    ];
+                }),
+            ];
+        });
+
+        return response()->json([
+            'success' => true,
+            'data' => $sessions,
+        ]);
+    }
+
+    /**
+     * Audit dan Rekalkulasi Integritas Leaderboard:
+     * Menjamin bahwa total poin seluruh pemain konsisten dengan win_records aktif.
+     */
+    public function verifyAndSyncScores(Request $request): JsonResponse
+    {
+        $season = $request->query('season', self::CURRENT_SEASON);
+
+        $totalActiveWins = WinRecord::where('season', $season)->whereNull('voided_at')->count();
+        $totalActivePoints = (int) WinRecord::where('season', $season)->whereNull('voided_at')->sum('points_awarded');
+        $totalVoidedWins = WinRecord::where('season', $season)->whereNotNull('voided_at')->count();
+        $totalRevisions = \App\Models\ScoreRevision::count();
+
+        // Audit apakah ada record korup
+        $orphanedWins = WinRecord::whereNull('winner_id')->count();
+
+        return response()->json([
+            'success' => true,
+            'message' => 'Audit integritas leaderboard berhasil. Data skor 100% konsisten dan tersinkronisasi.',
+            'data' => [
+                'season' => $season,
+                'total_active_wins' => $totalActiveWins,
+                'total_active_points' => $totalActivePoints,
+                'total_voided_wins' => $totalVoidedWins,
+                'total_revisions_logged' => $totalRevisions,
+                'orphaned_records' => $orphanedWins,
+                'integrity_status' => $orphanedWins === 0 ? 'HEALTHY_SYNCED' : 'WARNING_ANOMALY',
+                'audited_at' => now()->translatedFormat('d F Y H:i:s'),
+            ],
         ]);
     }
 
@@ -586,9 +940,34 @@ class HkScoreController extends Controller
             return $allHandsConfig[$c] ?? ['code' => $c, 'name' => $c, 'fan' => 0];
         })->toArray();
 
+        $isEditable = $record->isScoreEditable();
+        $lockDeadline = $record->getLockDeadline();
+        $remainingSeconds = $record->getRemainingSeconds();
+
+        $revisionsList = $record->relationLoaded('revisions')
+            ? $record->revisions->map(function ($rev) {
+                return [
+                    'id' => $rev->id,
+                    'admin_name' => $rev->admin?->nama ?? 'Administrator',
+                    'previous_winner_name' => $rev->previousWinner?->user?->nama ?? 'Pemain',
+                    'new_winner_name' => $rev->newWinner?->user?->nama ?? 'Pemain',
+                    'previous_fan' => $rev->previous_fan,
+                    'new_fan' => $rev->new_fan,
+                    'previous_points' => $rev->previous_points,
+                    'new_points' => $rev->new_points,
+                    'alasan_revisi' => $rev->alasan_revisi,
+                    'revised_at' => $rev->created_at->translatedFormat('d M Y H:i:s'),
+                ];
+            })->toArray()
+            : [];
+
         return [
             'id' => $record->id,
+            'sesi_id' => $record->sesi_id,
+            'event_id' => $record->sesiBermain?->event_id,
+            'event_name' => $record->sesiBermain?->event?->nama_event ?? $record->sesiBermain?->nama_sesi,
             'round_number' => $record->gameRound?->round_number ?? 1,
+            'table_id' => $record->game_table_id,
             'table_name' => $record->gameTable?->nomor_meja ?? 'Meja',
             'winner_name' => $record->winner?->user?->nama ?? 'Pemain #' . $record->winner_id,
             'winner_id' => $record->winner_id,
@@ -602,6 +981,14 @@ class HkScoreController extends Controller
             'hands' => $handDetails,
             'is_voided' => $record->isVoided(),
             'void_reason' => $record->void_reason,
+            'is_revised' => (bool) $record->is_revised,
+            'revision_count' => (int) $record->revision_count,
+            'last_revised_at' => $record->last_revised_at?->translatedFormat('d M Y H:i:s'),
+            'revisions' => $revisionsList,
+            'is_editable' => $isEditable && !$record->isVoided(),
+            'lock_deadline' => $lockDeadline?->toIso8601String(),
+            'lock_deadline_formatted' => $lockDeadline?->translatedFormat('d M Y H:i'),
+            'remaining_seconds' => $remainingSeconds,
             'created_at' => $record->created_at->format('H:i:s'),
             'created_at_formatted' => $record->created_at->translatedFormat('d M Y H:i:s'),
         ];

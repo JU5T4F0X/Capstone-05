@@ -180,7 +180,7 @@
   background-color: #E2BC55;
   font-weight: 700;
   border-color: #E2BC55;
-  box-shadow: 0 2px 8px rgba(226, 188, 85, 0.25);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.15);
 }
 
 .adm-nav-badge {
@@ -1565,6 +1565,54 @@
   font-size: 11.5px;
   color: #5A675E;
   margin-top: 1px;
+}
+
+/* ── Tombol Sahkan Kemenangan (Hu) Interaktif Bebas AI Slop ── */
+.adm-btn-sahkan-hu {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 12px 24px;
+  border-radius: 8px;
+  font-size: 14px;
+  font-weight: 800;
+  cursor: pointer;
+  border: 1px solid #C9A440;
+  background-color: #E2BC55;
+  color: #183629;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.12);
+  transition: all 0.16s cubic-bezier(0.4, 0, 0.2, 1);
+  user-select: none;
+}
+
+.adm-btn-sahkan-hu:hover:not(:disabled) {
+  background-color: #EDC865;
+  border-color: #D6B04C;
+  color: #0F241B;
+  transform: translateY(-1.5px);
+  box-shadow: 0 4px 10px rgba(0, 0, 0, 0.18);
+}
+
+.adm-btn-sahkan-hu:hover:not(:disabled) svg {
+  transform: scale(1.08);
+  transition: transform 0.16s ease;
+}
+
+.adm-btn-sahkan-hu:active:not(:disabled) {
+  background-color: #D9B34C;
+  border-color: #C09B38;
+  transform: translateY(0);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.12);
+}
+
+.adm-btn-sahkan-hu:disabled {
+  background-color: #CBD5E1;
+  color: #64748B;
+  border-color: #94A3B8;
+  cursor: not-allowed;
+  transform: none;
+  box-shadow: none;
 }
 
 

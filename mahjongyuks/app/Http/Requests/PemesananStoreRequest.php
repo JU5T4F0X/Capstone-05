@@ -21,6 +21,8 @@ class PemesananStoreRequest extends FormRequest
             'jenis_pemesanan' => ['required', 'in:Casual,Competitive'],
             'kursi_pilihan' => ['required', 'in:ton,nan,sha,pei'],
             'total_biaya' => ['nullable', 'numeric', 'min:0'],
+            'pilihan_bayar' => ['nullable', 'string', 'in:bayar_nanti,bayar_langsung'],
+            'metode_pembayaran' => ['nullable', 'string'],
         ];
     }
 

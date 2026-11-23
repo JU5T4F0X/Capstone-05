@@ -55,38 +55,50 @@ class BookingService
             ->bentrok($mulaiStr, $selesaiStr)
             ->count();
 
+        // Jika meja yang dipilih kosong, cek apakah regulasi mengizinkan membuka meja ini
         if ($currentMejaOccupied === 0) {
-            $venueTableIds = Meja::where('venue_id', $meja->venue_id)->orderBy('id')->pluck('id');
+            $venueTables = Meja::where('venue_id', $meja->venue_id)->orderBy('id')->get();
 
-            $partiallyFilledMejaExists = Pemesanan::whereIn('meja_id', $venueTableIds)
-                ->where('meja_id', '!=', $meja->id)
-                ->whereDate('tanggal_main', $tanggalMain)
-                ->menempati()
-                ->bentrok($mulaiStr, $selesaiStr)
-                ->select('meja_id', DB::raw('count(*) as total'))
-                ->groupBy('meja_id')
-                ->havingRaw('total >= 1 AND total < 4')
-                ->exists();
-
-            if ($partiallyFilledMejaExists) {
-                return 'Sesuai regulasi MahjongYuks, silakan pilih kursi di meja yang sedang terisi sebagian terlebih dahulu sebelum membuka meja baru agar sesi permainan dapat segera dimulai (minimal 4 pemain).';
-            }
-
-            $firstAvailableTableId = null;
-            foreach ($venueTableIds as $vId) {
-                $cnt = Pemesanan::where('meja_id', $vId)
+            // Hitung okupansi per meja dan meja yang sedang terisi sebagian
+            $tableOccupancy = [];
+            $partialTables = [];
+            foreach ($venueTables as $vTable) {
+                $cnt = Pemesanan::where('meja_id', $vTable->id)
                     ->whereDate('tanggal_main', $tanggalMain)
                     ->menempati()
                     ->bentrok($mulaiStr, $selesaiStr)
                     ->count();
-                if ($cnt < 4) {
-                    $firstAvailableTableId = $vId;
-                    break;
+                $tableOccupancy[$vTable->id] = $cnt;
+                if ($cnt > 0 && $cnt < ($vTable->kapasitas ?: 4)) {
+                    $partialTables[] = $vTable->id;
                 }
             }
 
-            if ($firstAvailableTableId && $meja->id !== $firstAvailableTableId) {
+            // Cari meja kosong pertama & pemetaan meja sebelumnya
+            $firstEmptyTableId = null;
+            $prevTableId = null;
+            $prevTableMap = [];
+            foreach ($venueTables as $vTable) {
+                $prevTableMap[$vTable->id] = $prevTableId;
+                $prevTableId = $vTable->id;
+
+                if ($tableOccupancy[$vTable->id] === 0 && $firstEmptyTableId === null) {
+                    $firstEmptyTableId = $vTable->id;
+                }
+            }
+
+            if ($firstEmptyTableId && $meja->id !== $firstEmptyTableId) {
                 return 'Sesuai regulasi MahjongYuks, silakan pilih meja nomor awal yang tersedia terlebih dahulu sebelum membuka meja lainnya.';
+            }
+
+            $prevId = $prevTableMap[$meja->id] ?? null;
+            $prevOcc = $prevId ? ($tableOccupancy[$prevId] ?? 0) : null;
+            if ($prevId !== null && $prevOcc < 2) {
+                return 'Sesuai regulasi MahjongYuks, meja sebelumnya harus terisi minimal 2–3 pemain terlebih dahulu sebelum membuka meja baru.';
+            }
+
+            if (count($partialTables) > 1) {
+                return 'Sesuai regulasi MahjongYuks, tidak boleh ada lebih dari 1 meja yang belum penuh saat membuka meja baru.';
             }
         }
 

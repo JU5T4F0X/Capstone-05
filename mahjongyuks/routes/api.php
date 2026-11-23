@@ -57,6 +57,8 @@ Route::prefix('hk')->group(function () {
     Route::get('/sessions/{id}/tables', [HkScoreController::class, 'getTables']);
     Route::get('/sessions/{id}/history', [HkScoreController::class, 'sessionHistory']);
     Route::get('/leaderboard', [HkScoreController::class, 'leaderboard']);
+    Route::get('/player-ledger/{id}', [HkScoreController::class, 'playerLedger']);
+    Route::get('/match-explorer', [HkScoreController::class, 'eventMatchExplorer']);
 });
 
 
@@ -76,6 +78,7 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::get('/pemesanans/{id}', [PemesananController::class, 'show']);
     Route::get('/pemesanans/{id}/status', [PemesananController::class, 'status']);
     Route::match(['put', 'post'], '/pemesanans/{id}/cancel', [PemesananController::class, 'cancel']);
+    Route::post('/pemesanans/{id}/bayar-online', [PemesananController::class, 'bayarOnline']);
     Route::post('/pembayarans/{id}/simulasi', [PembayaranController::class, 'simulasiBayar']);
 });
 
@@ -91,6 +94,7 @@ Route::middleware(['auth:sanctum', 'role:player'])->group(function () {
 
     // Pemesanan Kursi Meja Permainan
     Route::post('/pemesanans', [PemesananController::class, 'store']);
+    Route::post('/pemesanans/{id}/ganti-kursi', [PemesananController::class, 'gantiKursi']);
 
     // Game History Pribadi Atlet
     Route::get('/user/game-history', [SkorLeaderboardController::class, 'myGameHistory']);
@@ -119,6 +123,11 @@ Route::middleware(['auth:sanctum', 'role:admin'])->group(function () {
     Route::post('/pembayarans/{id}/verifikasi', [PembayaranController::class, 'verifikasi']);
     Route::get('/admin/financial-stats', [PembayaranController::class, 'financialStats']);
 
+    // Manajemen Pemesanan & Alokasi Kursi (Admin Verifikasi Cash, Reject, Switch Seat)
+    Route::post('/pemesanans/{id}/bayar-cash', [PemesananController::class, 'adminBayarCash']);
+    Route::post('/pemesanans/{id}/reject', [PemesananController::class, 'adminReject']);
+    Route::post('/pemesanans/{id}/admin-switch-seat', [PemesananController::class, 'adminSwitchSeat']);
+
     // HK Mahjong Desk Wasit & Manajemen Sesi/Skor
     Route::prefix('hk')->group(function () {
         Route::post('/sessions/{id}/start', [HkScoreController::class, 'startSession']);
@@ -127,6 +136,8 @@ Route::middleware(['auth:sanctum', 'role:admin'])->group(function () {
         Route::delete('/tables/{id}/players/{playerId}', [HkScoreController::class, 'removePlayerFromTable']);
         Route::post('/record-win', [HkScoreController::class, 'recordWin']);
         Route::post('/win-records/{id}/void', [HkScoreController::class, 'voidWin']);
+        Route::post('/win-records/{id}/revise', [HkScoreController::class, 'reviseWin']);
+        Route::post('/leaderboard/verify-sync', [HkScoreController::class, 'verifyAndSyncScores']);
         Route::post('/leaderboard/reset', [HkScoreController::class, 'resetScores']);
     });
 

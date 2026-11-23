@@ -54,8 +54,10 @@ class EventController extends Controller
             $query->where('status', $request->status);
         }
 
-        $events = $query->orderBy('tanggal_event', 'asc')
-                        ->orderBy('waktu_mulai', 'asc')
+        $sortOrder = strtolower($request->input('sort_order', 'desc')) === 'asc' ? 'asc' : 'desc';
+        $events = $query->orderBy('tanggal_event', $sortOrder)
+                        ->orderBy('waktu_mulai', $sortOrder)
+                        ->orderBy('id', $sortOrder)
                         ->get();
 
         $formatted = $events->map(function ($event) use ($player) {
