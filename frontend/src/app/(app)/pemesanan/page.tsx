@@ -627,8 +627,10 @@ function PemesananContent() {
 
     setIsProcessing(true);
     try {
-      await muatSnap();
+      // 1. Muat skrip Snap di latar belakang
+      muatSnap().catch(() => {});
 
+      // 2. Buat pesanan & kunci kursi di backend (cepat, ~150ms)
       const pesanan = await buatPesanan({
         meja_id: selectedTableId,
         tanggal_main: selectedDate,
@@ -637,59 +639,73 @@ function PemesananContent() {
         jenis_pemesanan: mode,
         kursi_pilihan: selectedSeat,
         total_biaya: totalPrice,
+        ...(eventIdParam ? { event_id: Number(eventIdParam) } : {}),
       });
 
-      const hasilPopup = await bukaPopupBayar(pesanan.snap_token);
+      const currentTable = tables.find((t) => t.id === selectedTableId);
+      const windInfo = WIND_DETAILS[selectedSeat];
+      const total = pesanan.total_bayar ?? totalPrice;
 
-      // Keputusan akhir selalu dari backend, bukan dari popup
-      const hasil =
-        hasilPopup === 'closed' || hasilPopup === 'error'
-          ? await cekStatus(pesanan.pemesanan_id)
-          : await tungguStatus(pesanan.pemesanan_id);
+      const newBooking = {
+        id: pesanan.kode_booking || `MJY-BOK-${pesanan.pemesanan_id}`,
+        pemesananId: pesanan.pemesanan_id,
+        type: 'meja' as const,
+        title: isScheduledPortal
+          ? `${scheduleTitle} (${portalParam === 'event' ? 'Event' : 'Sesi Terjadwal'})`
+          : (mode === 'Competitive' ? 'Sesi Pertandingan Kompetitif Hong Kong Style' : 'Sesi Sparing Casual Hong Kong Style'),
+        venue: venueParam || 'Alicia Bakery Sedayu City (Game House MahjongYuks)',
+        address: 'Sedayu City Kelapa Gading SCBRC Blok C No. 18, Jakarta Utara',
+        table: `${currentTable?.nomor} (${currentTable?.tipe})`,
+        tableId: selectedTableId,
+        seatKanji: windInfo.kanji,
+        seatName: windInfo.name,
+        seatPosition: selectedSeat,
+        dateTime: `${String(selectedDate).split('T')[0]} • ${isScheduledPortal ? sessionTimeString : `${selectedTime} WIB`} (${durationHours} Jam)`,
+        duration: durationHours,
+        price: `Rp ${total.toLocaleString('id-ID')}`,
+        rawPrice: total,
+        mode,
+        userId: user?.id,
+        playerName: namaLengkap || user?.nama || 'Pemain',
+        playerEmail: email || user?.email || '',
+        playerPhone: noTelp || user?.no_telepon || '',
+        tingkatKemahiran,
+        status: 'pending',
+        statusLabel: 'Menunggu Pembayaran',
+        pilihanBayar: 'bayar_nanti',
+        createdAt: new Date().toISOString(),
+      };
 
-      if (hasil.status === 'paid') {
-        const currentTable = tables.find((t) => t.id === selectedTableId);
-        const windInfo = WIND_DETAILS[selectedSeat];
-        const total = hasil.tiket?.total_bayar ?? pesanan.total_bayar ?? totalPrice;
+      const updated = [newBooking, ...localBookings.filter((b) => b.id !== newBooking.id)];
+      setLocalBookings(updated);
+      saveUserBookings(updated);
 
-        const newBooking = {
-          id: hasil.kode_booking,
-          type: 'meja' as const,
-          title: isScheduledPortal
-            ? `${scheduleTitle} (${portalParam === 'event' ? 'Event' : 'Sesi Terjadwal'})`
-            : (mode === 'Competitive' ? 'Sesi Pertandingan Kompetitif Hong Kong Style' : 'Sesi Sparing Casual Hong Kong Style'),
-          venue: venueParam || 'Alicia Bakery Sedayu City (Game House MahjongYuks)',
-          address: 'Sedayu City Kelapa Gading SCBRC Blok C No. 18, Jakarta Utara',
-          table: `${currentTable?.nomor} (${currentTable?.tipe})`,
-          seatKanji: windInfo.kanji,
-          seatName: windInfo.name,
-          seatPosition: selectedSeat,
-          dateTime: `${String(selectedDate).split('T')[0]} \u2022 ${isScheduledPortal ? sessionTimeString : `${selectedTime} WIB`} (${durationHours} Jam)`,
-          duration: durationHours,
-          price: `Rp ${total.toLocaleString('id-ID')}`,
-          mode,
-          userId: user?.id,
-          playerName: namaLengkap || user?.nama || 'Pemain',
-          playerEmail: email || user?.email || '',
-          playerPhone: noTelp || user?.no_telepon || '',
-          tingkatKemahiran,
-          status: 'confirmed',
-          statusLabel: 'Terkonfirmasi & Lunas',
-          createdAt: new Date().toISOString(),
-        };
+      // Siapkan data aktif untuk modal simulasi & kontrol Midtrans
+      setActivePendingPaymentBooking({
+        booking: newBooking,
+        numericId: pesanan.pemesanan_id,
+        orderId: `MJY-${pesanan.pemesanan_id}`,
+        snapToken: pesanan.snap_token,
+        amount: total,
+      });
 
-        const updated = [newBooking, ...localBookings.filter((b) => b.id !== newBooking.id)];
-        setLocalBookings(updated);
-        saveUserBookings(updated);
+      // 3. Lepas tombol pemrosesan SEGERA agar UI tidak macet/stuck
+      setIsProcessing(false);
 
-        setConfirmedData(newBooking);
-        setShowSuccessTicket(true);
-      } else if (hasil.status === 'pending') {
-        showAlertModal('Pembayaran belum selesai. Klik tombol bayar lagi untuk melanjutkan transaksi Anda.', 'Status Transaksi Pending');
-      } else if (hasil.status === 'expired') {
-        showAlertModal('Batas waktu pembayaran telah habis. Silakan lakukan reservasi ulang.', 'Waktu Pembayaran Habis');
-      } else {
-        showAlertModal('Pembayaran dibatalkan atau belum berhasil diselesaikan. Silakan coba kembali.', 'Pembayaran Belum Berhasil');
+      if (pesanan.snap_token) {
+        bukaPopupBayar(pesanan.snap_token).then(async (hasilPopup) => {
+          if (hasilPopup === 'success') {
+            const hasil = await cekStatus(pesanan.pemesanan_id);
+            if (hasil.status === 'paid') {
+              const confirmedBooking = { ...newBooking, status: 'confirmed', statusLabel: 'Terkonfirmasi & Lunas' };
+              const confirmedList = [confirmedBooking, ...localBookings.filter((b) => b.id !== newBooking.id)];
+              setLocalBookings(confirmedList);
+              saveUserBookings(confirmedList);
+              setConfirmedData(confirmedBooking);
+              setShowSuccessTicket(true);
+            }
+          }
+        });
       }
     } catch (e) {
       showAlertModal(e instanceof Error ? e.message : 'Terjadi kendala saat memproses pembayaran.', 'Gagal Memproses Transaksi');
@@ -823,40 +839,35 @@ function PemesananContent() {
         amount,
       });
 
-      // 3. Tampilkan popup gateway resmi Midtrans Snap (pastikan instance lama bersih)
-      const hasilPopup = await bukaPopupBayar(snapToken);
+      // 3. Lepas tombol SEGERA agar UI tidak macet/stuck
+      setIsProcessing(false);
 
-      // 4. Verifikasi status pembayaran dari backend
-      const hasil =
-        hasilPopup === 'closed' || hasilPopup === 'error'
-          ? await cekStatus(numericId)
-          : await tungguStatus(numericId);
-
-      if (hasil.status === 'paid') {
-        const updated = localBookings.map((b) => {
-          const bId = b.pemesananId || b.id;
-          const matches =
-            bId === booking.id ||
-            bId === rawId ||
-            bId === numericId ||
-            (typeof bId === 'string' && bId.includes(String(numericId)));
-          if (matches) {
-            return {
-              ...b,
-              status: 'confirmed',
-              statusLabel: 'Terkonfirmasi & Lunas',
-            };
+      bukaPopupBayar(snapToken).then(async (hasilPopup) => {
+        if (hasilPopup === 'success') {
+          const hasil = await cekStatus(numericId);
+          if (hasil.status === 'paid') {
+            const updated = localBookings.map((b) => {
+              const bId = b.pemesananId || b.id;
+              const matches =
+                bId === booking.id ||
+                bId === rawId ||
+                bId === numericId ||
+                (typeof bId === 'string' && bId.includes(String(numericId)));
+              if (matches) {
+                return {
+                  ...b,
+                  status: 'confirmed',
+                  statusLabel: 'Terkonfirmasi & Lunas',
+                };
+              }
+              return b;
+            });
+            setLocalBookings(updated);
+            saveUserBookings(updated);
+            showAlertModal('Pembayaran berhasil diselesaikan via Midtrans! Meja Anda telah terkonfirmasi lunas.', 'Pembayaran Berhasil');
           }
-          return b;
-        });
-        setLocalBookings(updated);
-        saveUserBookings(updated);
-
-        showAlertModal('Pembayaran berhasil diselesaikan via Midtrans! Meja Anda telah terkonfirmasi lunas.', 'Pembayaran Berhasil');
-      } else {
-        // Jika popup ditutup atau belum selesai dibayar di simulator, buka modal kontrol simulasi Midtrans
-        setPendingPaymentModalOpen(true);
-      }
+        }
+      });
     } catch (err: any) {
       showAlertModal(err?.message || 'Terjadi kendala saat memuat gateway pembayaran Midtrans.', 'Kendala Pembayaran');
     } finally {
@@ -4281,6 +4292,8 @@ function PemesananContent() {
                         saveUserBookings(updated);
                         setPendingPaymentModalOpen(false);
                         showAlertModal('Pembayaran berhasil diselesaikan via Midtrans! Meja Anda telah terkonfirmasi lunas.', 'Pembayaran Berhasil');
+                      } else {
+                        showAlertModal('Pembayaran belum terdeteksi selesai di gateway. Jika Anda ingin menandai lunas untuk pengujian / asistensi, gunakan tombol "Simulasi Instan".', 'Status Belum Lunas');
                       }
                     }
                   }}

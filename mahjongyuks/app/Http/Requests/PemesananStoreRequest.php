@@ -23,6 +23,7 @@ class PemesananStoreRequest extends FormRequest
             'total_biaya' => ['nullable', 'numeric', 'min:0'],
             'pilihan_bayar' => ['nullable', 'string', 'in:bayar_nanti,bayar_langsung'],
             'metode_pembayaran' => ['nullable', 'string'],
+            'event_id' => ['nullable', 'integer', 'exists:events,id'],
         ];
     }
 

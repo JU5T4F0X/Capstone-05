@@ -1053,9 +1053,20 @@ class HkScoreController extends Controller
         // 2. Sinkronisasi Pemesanan Meja Kompetitif hari ini yang sudah terkonfirmasi
         // Kelompokkan pemesanan berdasarkan Slot Meja (meja_id, tanggal_main, waktu_mulai, waktu_selesai)
         // agar seluruh pemain yang memesan di meja yang sama tergabung dalam 1 sesi, tidak terduplikasi.
+        //
+        // Kumpulkan player_id yang sudah terdaftar di event aktif hari ini — booking mereka
+        // sudah masuk ke sesi event (bagian 1) sehingga tidak perlu dibuat sesi meja reguler.
+        $eventRegisteredPlayerIds = EventPendaftaran::whereIn(
+            'event_id',
+            Event::whereIn('status', ['active', 'aktif', 'open'])
+                ->whereDate('tanggal_event', now()->toDateString())
+                ->pluck('id')
+        )->pluck('player_id')->unique()->toArray();
+
         $competitiveBookings = Pemesanan::where('jenis_pemesanan', 'Competitive')
             ->whereIn('status_pemesanan', ['confirmed', 'paid'])
             ->whereDate('tanggal_main', now()->toDateString())
+            ->whereNotIn('player_id', $eventRegisteredPlayerIds)
             ->with(['meja.venue', 'player.user', 'detailPemesanans.player.user'])
             ->get();
 
@@ -1463,9 +1474,29 @@ class HkScoreController extends Controller
             }
         }
 
-        // Untuk pemesanan meja tunggal, buatkan 1 meja spesifik; untuk event/turnamen buat Meja 01 & Meja 02
+        // Untuk pemesanan meja tunggal, buatkan 1 meja spesifik.
+        // Untuk event/turnamen, buat meja sesuai jumlah pendaftar (1 meja per 4 pemain), minimal 1 meja.
         if ($bookingMejaName) {
             $tableNames = [$bookingMejaName];
+        } elseif ($session->event_id) {
+            $event = Event::find($session->event_id);
+            $totalPlayers = $realPlayers->count();
+            $mejaCount = max(1, (int) ceil($totalPlayers / 4));
+
+            // Jika event punya kuota lebih besar, gunakan itu sebagai jumlah meja minimal
+            if ($event && $event->kuota) {
+                $kuotaStr = (string) $event->kuota;
+                if (preg_match('/(\d+)\s*(?:meja|table)/i', $kuotaStr, $m)) {
+                    $mejaCount = max($mejaCount, (int) $m[1]);
+                } elseif (preg_match('/(\d+)\s*(?:kursi|seat)/i', $kuotaStr, $m)) {
+                    $mejaCount = max($mejaCount, (int) ceil((int) $m[1] / 4));
+                }
+            }
+
+            $tableNames = [];
+            for ($i = 1; $i <= $mejaCount; $i++) {
+                $tableNames[] = 'Meja ' . str_pad($i, 2, '0', STR_PAD_LEFT) . ' (Meja Otomatis)';
+            }
         } else {
             $tableNames = ['Meja 01 (Meja Otomatis)', 'Meja 02 (Meja Otomatis)'];
         }

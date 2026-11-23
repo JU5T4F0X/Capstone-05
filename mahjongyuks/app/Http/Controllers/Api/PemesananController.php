@@ -5,6 +5,8 @@ namespace App\Http\Controllers\Api;
 use App\Http\Controllers\Controller;
 use App\Http\Requests\PemesananStoreRequest;
 use App\Models\DetailPemesanan;
+use App\Models\Event;
+use App\Models\EventPendaftaran;
 use App\Models\Meja;
 use App\Models\Pembayaran;
 use App\Models\Pemesanan;
@@ -216,6 +218,23 @@ class PemesananController extends Controller
         }
 
         ['pemesanan' => $pemesanan, 'pembayaran' => $pembayaran, 'meja' => $meja] = $hasil;
+
+        // ── AUTO-REGISTER PLAYER KE EVENT JIKA PEMESANAN BERASAL DARI PORTAL EVENT ──
+        $eventId = $request->input('event_id');
+        if ($eventId) {
+            $event = Event::find($eventId);
+            if ($event) {
+                // Daftarkan player ke event jika belum terdaftar
+                EventPendaftaran::firstOrCreate(
+                    ['event_id' => $event->id, 'player_id' => $player->id],
+                    [
+                        'tanggal_daftar' => now(),
+                        'status_pendaftaran' => 'terdaftar',
+                        'catatan' => 'Terdaftar melalui pemesanan kursi event (Booking #' . $pemesanan->kode_booking . ')',
+                    ]
+                );
+            }
+        }
 
         // Opsi 1: Pesan Sekarang, Bayar Nanti (Lock kursi, status pending, tanpa paksa gateway)
         if ($request->input('pilihan_bayar') === 'bayar_nanti') {
