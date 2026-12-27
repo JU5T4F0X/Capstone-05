@@ -6,11 +6,18 @@ use App\Http\Controllers\Controller;
 use App\Http\Requests\EventRequest;
 use App\Models\Event;
 use App\Models\EventPendaftaran;
+use App\Models\GameRound;
+use App\Models\GameTable;
 use App\Models\Player;
+use App\Models\ScoreRevision;
 use App\Models\SesiBermain;
+use App\Models\SkorPemain;
+use App\Models\TablePlayer;
+use App\Models\WinRecord;
 use Carbon\Carbon;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 
 class EventController extends Controller
@@ -54,8 +61,10 @@ class EventController extends Controller
             $query->where('status', $request->status);
         }
 
-        $events = $query->orderBy('tanggal_event', 'asc')
-                        ->orderBy('waktu_mulai', 'asc')
+        $sortOrder = strtolower($request->input('sort_order', 'desc')) === 'asc' ? 'asc' : 'desc';
+        $events = $query->orderBy('tanggal_event', $sortOrder)
+                        ->orderBy('waktu_mulai', $sortOrder)
+                        ->orderBy('id', $sortOrder)
                         ->get();
 
         $formatted = $events->map(function ($event) use ($player) {
@@ -536,14 +545,64 @@ class EventController extends Controller
             ], 404);
         }
 
-        // Hapus file foto dari storage jika tersimpan secara lokal
-        if ($event->foto && str_starts_with($event->foto, '/storage/')) {
-            $oldPath = str_replace('/storage/', '', $event->foto);
-            Storage::disk('public')->delete($oldPath);
-        }
-
         $namaEvent = $event->nama_event;
-        $event->delete();
+
+        DB::transaction(function () use ($event) {
+            // 1. Bersihkan seluruh sesi bermain terkait event ini beserta data anak-anaknya
+            $sesiList = SesiBermain::where('event_id', $event->id)->get();
+            foreach ($sesiList as $sesi) {
+                $tableIds = GameTable::where('sesi_id', $sesi->id)->pluck('id')->toArray();
+                if (!empty($tableIds)) {
+                    $winRecordIds = WinRecord::whereIn('game_table_id', $tableIds)->pluck('id')->toArray();
+                    if (!empty($winRecordIds)) {
+                        ScoreRevision::whereIn('win_record_id', $winRecordIds)->delete();
+                        WinRecord::whereIn('id', $winRecordIds)->delete();
+                    }
+                    GameRound::whereIn('game_table_id', $tableIds)->delete();
+                    TablePlayer::whereIn('game_table_id', $tableIds)->delete();
+                    GameTable::where('sesi_id', $sesi->id)->delete();
+                }
+
+                // Bersihkan record kemenangan & skor pemain sesi jika ada
+                $remainingWinIds = WinRecord::where('sesi_id', $sesi->id)->pluck('id')->toArray();
+                if (!empty($remainingWinIds)) {
+                    ScoreRevision::whereIn('win_record_id', $remainingWinIds)->delete();
+                    WinRecord::whereIn('id', $remainingWinIds)->delete();
+                }
+                SkorPemain::where('sesi_id', $sesi->id)->delete();
+
+                $sesi->delete();
+            }
+
+            // Bersihkan sesi orphan yang mungkin menyimpan nama event ini
+            $orphanSessions = SesiBermain::where('nama_sesi', 'LIKE', 'Event: ' . $event->nama_event . '%')->get();
+            foreach ($orphanSessions as $os) {
+                $tableIds = GameTable::where('sesi_id', $os->id)->pluck('id')->toArray();
+                if (!empty($tableIds)) {
+                    $winRecordIds = WinRecord::whereIn('game_table_id', $tableIds)->pluck('id')->toArray();
+                    if (!empty($winRecordIds)) {
+                        ScoreRevision::whereIn('win_record_id', $winRecordIds)->delete();
+                        WinRecord::whereIn('id', $winRecordIds)->delete();
+                    }
+                    GameRound::whereIn('game_table_id', $tableIds)->delete();
+                    TablePlayer::whereIn('game_table_id', $tableIds)->delete();
+                    GameTable::where('sesi_id', $os->id)->delete();
+                }
+                $os->delete();
+            }
+
+            // 2. Hapus pendaftaran event
+            EventPendaftaran::where('event_id', $event->id)->delete();
+
+            // 3. Hapus file foto dari storage jika tersimpan secara lokal
+            if ($event->foto && str_starts_with($event->foto, '/storage/')) {
+                $oldPath = str_replace('/storage/', '', $event->foto);
+                Storage::disk('public')->delete($oldPath);
+            }
+
+            // 4. Hapus record event itu sendiri
+            $event->delete();
+        });
 
         return response()->json([
             'success' => true,

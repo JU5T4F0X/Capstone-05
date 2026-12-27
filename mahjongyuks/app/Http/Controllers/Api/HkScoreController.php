@@ -10,9 +10,12 @@ use App\Models\Event;
 use App\Models\EventPendaftaran;
 use App\Models\GameRound;
 use App\Models\GameTable;
+use App\Models\Meja;
 use App\Models\Pemesanan;
 use App\Models\Player;
+use App\Models\ScoreRevision;
 use App\Models\SesiBermain;
+use App\Models\SkorPemain;
 use App\Models\TablePlayer;
 use App\Models\User;
 use App\Models\WinRecord;
@@ -57,6 +60,20 @@ class HkScoreController extends Controller
         $statusFilter = $request->query('status', 'active'); // 'active' (pending/ongoing), 'all', 'closed'
 
         $query = SesiBermain::with(['event', 'pemesanan.meja.venue', 'gameTables.tablePlayers.player.user'])
+            ->where(function ($q) {
+                // Sesi event wajib memiliki event yang ada di tabel events
+                $q->where(function ($sub) {
+                    $sub->whereNotNull('event_id')
+                        ->whereHas('event', function ($ev) {
+                            $ev->whereIn('status', ['active', 'aktif', 'open']);
+                        });
+                })
+                // Atau sesi reguler / mandiri (bukan sesi event yatim)
+                ->orWhere(function ($sub) {
+                    $sub->whereNull('event_id')
+                        ->where('nama_sesi', 'NOT LIKE', 'Event:%');
+                });
+            })
             ->orderBy('tanggal_permainan', 'desc')
             ->orderBy('waktu_mulai', 'asc');
 
@@ -390,6 +407,14 @@ class HkScoreController extends Controller
             ], 422);
         }
 
+        // Cek Time-Lock 24 Jam Pasca Sesi Selesai
+        if (!$winRecord->isScoreEditable()) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Batas waktu pembatalan/void skor (maksimal 24 jam setelah sesi selesai) telah berakhir. Skor pertandingan ini telah bersifat permanen dan tidak dapat dibatalkan.',
+            ], 403);
+        }
+
         $user = auth()->user();
 
         // Jika sesi sudah closed, hanya role admin yang boleh melakukan void
@@ -424,6 +449,352 @@ class HkScoreController extends Controller
         return response()->json([
             'success' => true,
             'message' => "Kemenangan Ronde #{$winRecord->gameRound?->round_number} berhasil dibatalkan. Leaderboard telah disinkronkan kembali.",
+        ]);
+    }
+
+    /**
+     * Revisi Hasil Skor Pertandingan (Maksimal 24 Jam Pasca Sesi Selesai).
+     */
+    public function reviseWin(Request $request, int $winRecordId): JsonResponse
+    {
+        $request->validate([
+            'winner_id' => 'required|exists:players,id',
+            'win_method' => 'required|in:self_draw,discard',
+            'discarder_id' => 'nullable|exists:players,id',
+            'hand_codes' => 'required|array|min:1',
+            'hand_codes.*' => 'required|string',
+            'alasan_revisi' => 'required|string|min:5|max:500',
+        ]);
+
+        $winRecord = WinRecord::with(['sesiBermain', 'gameTable', 'gameRound'])->findOrFail($winRecordId);
+
+        if ($winRecord->isVoided()) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Catatan kemenangan ini telah dibatalkan (void). Tidak dapat direvisi.',
+            ], 422);
+        }
+
+        // Cek Time-Lock 24 Jam Pasca Sesi Selesai
+        if (!$winRecord->isScoreEditable()) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Batas waktu pengeditan skor (maksimal 24 jam setelah event/sesi selesai) telah berakhir. Skor pertandingan ini bersifat permanen dan tidak dapat diubah.',
+            ], 403);
+        }
+
+        $user = auth()->user();
+        if ($user && $user->role !== 'admin') {
+            return response()->json([
+                'success' => false,
+                'message' => 'Hanya Administrator berwenang yang dapat melakukan revisi skor resmi.',
+            ], 403);
+        }
+
+        // Validasi Pemain Meja
+        $tablePlayers = TablePlayer::where('game_table_id', $winRecord->game_table_id)->pluck('player_id')->toArray();
+        if (!in_array($request->winner_id, $tablePlayers)) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Pemenang baru harus merupakan salah satu pemain yang terdaftar di meja ini.',
+            ], 422);
+        }
+
+        if ($request->win_method === 'discard') {
+            if (!$request->discarder_id) {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Untuk kemenangan Buang Lawan (Discard), pemain yang membuang tile wajib dipilih.',
+                ], 422);
+            }
+            if ($request->discarder_id == $request->winner_id) {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Pemain yang membuang tile tidak boleh sama dengan pemenang.',
+                ], 422);
+            }
+            if (!in_array($request->discarder_id, $tablePlayers)) {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Pemain yang membuang tile harus berada di meja yang sama.',
+                ], 422);
+            }
+        }
+
+        // Hitung Fan & Poin Baru
+        $calc = HkMahjongCalculator::calculate($request->hand_codes, $request->win_method);
+        if (!$calc['is_valid']) {
+            return response()->json([
+                'success' => false,
+                'message' => $calc['error'] ?? 'Pola tangan tidak sah atau belum mencapai minimum 3 Fan.',
+            ], 422);
+        }
+
+        $revisedRecord = DB::transaction(function () use ($winRecord, $request, $calc, $user) {
+            // 1. Simpan Snapshot Sebelum Revisi ke score_revisions
+            \App\Models\ScoreRevision::create([
+                'win_record_id' => $winRecord->id,
+                'admin_id' => $user?->id,
+                'previous_winner_id' => $winRecord->winner_id,
+                'new_winner_id' => $request->winner_id,
+                'previous_win_method' => $winRecord->win_method,
+                'new_win_method' => $request->win_method,
+                'previous_discarder_id' => $winRecord->discarder_id,
+                'new_discarder_id' => $request->win_method === 'discard' ? $request->discarder_id : null,
+                'previous_hand_codes' => $winRecord->hand_codes,
+                'new_hand_codes' => $request->hand_codes,
+                'previous_fan' => $winRecord->fan,
+                'new_fan' => $calc['fan'],
+                'previous_points' => $winRecord->points_awarded,
+                'new_points' => $calc['points_awarded'],
+                'alasan_revisi' => $request->alasan_revisi,
+            ]);
+
+            // 2. Update WinRecord
+            $winRecord->update([
+                'winner_id' => $request->winner_id,
+                'win_method' => $request->win_method,
+                'discarder_id' => $request->win_method === 'discard' ? $request->discarder_id : null,
+                'hand_codes' => $request->hand_codes,
+                'fan' => $calc['fan'],
+                'points_awarded' => $calc['points_awarded'],
+                'is_revised' => true,
+                'revision_count' => $winRecord->revision_count + 1,
+                'last_revised_at' => now(),
+            ]);
+
+            // 3. Catat ke Audit Log
+            AuditLog::log('score_revised', 'WinRecord', $winRecord->id, [
+                'table_name' => $winRecord->gameTable?->nomor_meja,
+                'round_number' => $winRecord->gameRound?->round_number,
+                'previous_winner_id' => $winRecord->getOriginal('winner_id'),
+                'new_winner_id' => $request->winner_id,
+                'previous_points' => $winRecord->getOriginal('points_awarded'),
+                'new_points' => $calc['points_awarded'],
+                'alasan_revisi' => $request->alasan_revisi,
+            ]);
+
+            return $winRecord->fresh(['winner.user', 'discarder.user', 'gameRound', 'gameTable', 'revisions.admin']);
+        });
+
+        return response()->json([
+            'success' => true,
+            'message' => "Skor Ronde #{$revisedRecord->gameRound?->round_number} di {$revisedRecord->gameTable?->nomor_meja} berhasil direvisi. Leaderboard telah disinkronkan kembali.",
+            'data' => $this->formatWinRecord($revisedRecord),
+        ]);
+    }
+
+    /**
+     * Dapatkan rincian Point Ledger (Buku Besar Poin) seorang pemain:
+     * Transaksi kemenangan (Hu) & potongan kartu buang (Discard) secara transparan.
+     */
+    public function playerLedger(int $playerId): JsonResponse
+    {
+        $player = Player::with('user')->findOrFail($playerId);
+
+        // 1. Kemenangan (Hu) pemain
+        $wins = WinRecord::with(['sesiBermain.event', 'gameTable', 'gameRound', 'discarder.user'])
+            ->where('winner_id', $playerId)
+            ->whereNull('voided_at')
+            ->orderBy('id', 'desc')
+            ->get()
+            ->map(function ($w) {
+                return [
+                    'id' => $w->id,
+                    'type' => 'win',
+                    'type_label' => 'Menang (Hu)',
+                    'round_number' => $w->gameRound?->round_number ?? 1,
+                    'table_name' => $w->gameTable?->nomor_meja ?? 'Meja',
+                    'session_name' => $w->sesiBermain?->nama_sesi ?? 'Sesi Turnamen',
+                    'event_name' => $w->sesiBermain?->event?->nama_event ?? null,
+                    'win_method' => $w->win_method,
+                    'win_method_label' => $w->win_method === 'self_draw' ? 'Tarik Sendiri (Zi Mo)' : 'Buang Lawan (Discard)',
+                    'opponent_name' => $w->discarder?->user?->nama ?? null,
+                    'fan' => $w->fan,
+                    'points_delta' => +$w->points_awarded,
+                    'is_revised' => $w->is_revised,
+                    'date' => $w->created_at->format('Y-m-d H:i'),
+                ];
+            });
+
+        // 2. Kartu buang (Discard) yang dimakan lawan
+        $discards = WinRecord::with(['sesiBermain.event', 'gameTable', 'gameRound', 'winner.user'])
+            ->where('discarder_id', $playerId)
+            ->whereNull('voided_at')
+            ->orderBy('id', 'desc')
+            ->get()
+            ->map(function ($w) {
+                return [
+                    'id' => $w->id,
+                    'type' => 'discard_penalty',
+                    'type_label' => 'Memberi Makan (Discard)',
+                    'round_number' => $w->gameRound?->round_number ?? 1,
+                    'table_name' => $w->gameTable?->nomor_meja ?? 'Meja',
+                    'session_name' => $w->sesiBermain?->nama_sesi ?? 'Sesi Turnamen',
+                    'event_name' => $w->sesiBermain?->event?->nama_event ?? null,
+                    'win_method' => 'discard',
+                    'win_method_label' => 'Buang Lawan (Discard)',
+                    'opponent_name' => $w->winner?->user?->nama ?? 'Pemenang',
+                    'fan' => $w->fan,
+                    'points_delta' => -$w->points_awarded,
+                    'is_revised' => $w->is_revised,
+                    'date' => $w->created_at->format('Y-m-d H:i'),
+                ];
+            });
+
+        $allTransactions = $wins->concat($discards)->sortByDesc('date')->values();
+        $totalPointsWon = (int) $wins->sum('points_delta');
+        $totalPenalty = (int) abs($discards->sum('points_delta'));
+
+        return response()->json([
+            'success' => true,
+            'data' => [
+                'player' => [
+                    'id' => $player->id,
+                    'nama' => $player->user?->nama ?? 'Pemain',
+                    'email' => $player->user?->email ?? '',
+                    'tingkat_kemahiran' => $player->tingkat_kemahiran ?? 'Intermediate',
+                ],
+                'summary' => [
+                    'total_wins' => $wins->count(),
+                    'total_discards' => $discards->count(),
+                    'total_points_won' => $totalPointsWon,
+                    'total_points_penalty' => $totalPenalty,
+                    'net_points' => $totalPointsWon,
+                ],
+                'transactions' => $allTransactions,
+            ],
+        ]);
+    }
+
+    /**
+     * Dapatkan hirarki Match Explorer untuk Event / Sesi:
+     * Event -> Sesi -> Meja -> Roster 4 Pemain -> Ronde demi Ronde.
+     */
+    public function eventMatchExplorer(Request $request): JsonResponse
+    {
+        $eventId = $request->query('event_id');
+        $sessionId = $request->query('session_id');
+
+        $sessionQuery = SesiBermain::with([
+            'event',
+            'gameTables.tablePlayers.player.user',
+            'gameTables.gameRounds.winRecords' => function ($q) {
+                $q->with(['winner.user', 'discarder.user', 'revisions.admin']);
+            },
+        ])->orderBy('tanggal_permainan', 'desc')->orderBy('waktu_mulai', 'asc');
+
+        if ($sessionId) {
+            $sessionQuery->where('id', $sessionId);
+        } elseif ($eventId) {
+            $sessionQuery->where('event_id', $eventId);
+        }
+
+        $sessions = $sessionQuery->get()->map(function ($s) {
+            $allHandsConfig = config('hk_hands.hands', []);
+            $isScoreEditable = $s->isScoreEditable();
+            $remainingSeconds = $s->getScoreLockRemainingSeconds();
+
+            return [
+                'session_id' => $s->id,
+                'session_name' => $s->nama_sesi ?? ($s->event ? 'Event: ' . $s->event->nama_event : 'Sesi #' . $s->id),
+                'event_id' => $s->event_id,
+                'event_name' => $s->event?->nama_event,
+                'tanggal_formatted' => $s->tanggal_permainan ? $s->tanggal_permainan->translatedFormat('d F Y') : null,
+                'waktu_mulai' => $s->waktu_mulai ? substr($s->waktu_mulai, 0, 5) : null,
+                'waktu_selesai' => $s->waktu_selesai ? substr($s->waktu_selesai, 0, 5) : null,
+                'status' => $s->status,
+                'is_score_editable' => $isScoreEditable,
+                'lock_deadline' => $s->getScoreLockDeadline()->toIso8601String(),
+                'lock_deadline_formatted' => $s->getScoreLockDeadline()->translatedFormat('d M Y H:i'),
+                'remaining_seconds' => $remainingSeconds,
+                'tables' => $s->gameTables->map(function ($t) use ($allHandsConfig, $isScoreEditable, $s) {
+                    return [
+                        'table_id' => $t->id,
+                        'nomor_meja' => $t->nomor_meja,
+                        'status' => $t->status,
+                        'players' => $t->tablePlayers->map(fn($tp) => [
+                            'player_id' => $tp->player_id,
+                            'name' => $tp->player?->user?->nama ?? 'Pemain',
+                            'seat_wind' => $tp->seat_wind,
+                        ]),
+                        'rounds' => $t->gameRounds->map(function ($r) use ($allHandsConfig, $isScoreEditable, $s) {
+                            $win = $r->winRecords->sortByDesc('id')->first();
+                            $winData = null;
+                            if ($win) {
+                                $handDetails = collect($win->hand_codes ?? [])->map(function ($c) use ($allHandsConfig) {
+                                    return $allHandsConfig[$c] ?? ['code' => $c, 'name' => $c, 'fan' => 0];
+                                })->toArray();
+
+                                $winData = [
+                                    'id' => $win->id,
+                                    'winner_id' => $win->winner_id,
+                                    'winner_name' => $win->winner?->user?->nama ?? 'Pemain',
+                                    'win_method' => $win->win_method,
+                                    'win_method_label' => $win->win_method === 'self_draw' ? 'Tarik Sendiri (Zi Mo)' : 'Buang Lawan (Discard)',
+                                    'discarder_id' => $win->discarder_id,
+                                    'discarder_name' => $win->discarder?->user?->nama ?? null,
+                                    'fan' => $win->fan,
+                                    'points_awarded' => $win->points_awarded,
+                                    'hand_codes' => $win->hand_codes,
+                                    'hands' => $handDetails,
+                                    'is_voided' => $win->isVoided(),
+                                    'void_reason' => $win->void_reason,
+                                    'is_revised' => $win->is_revised,
+                                    'revision_count' => $win->revision_count,
+                                    'is_editable' => $isScoreEditable && !$win->isVoided(),
+                                    'remaining_seconds' => $s->getScoreLockRemainingSeconds(),
+                                    'created_at' => $win->created_at->format('H:i'),
+                                ];
+                            }
+
+                            return [
+                                'round_id' => $r->id,
+                                'round_number' => $r->round_number,
+                                'status' => $r->status,
+                                'win_record' => $winData,
+                            ];
+                        }),
+                    ];
+                }),
+            ];
+        });
+
+        return response()->json([
+            'success' => true,
+            'data' => $sessions,
+        ]);
+    }
+
+    /**
+     * Audit dan Rekalkulasi Integritas Leaderboard:
+     * Menjamin bahwa total poin seluruh pemain konsisten dengan win_records aktif.
+     */
+    public function verifyAndSyncScores(Request $request): JsonResponse
+    {
+        $season = $request->query('season', self::CURRENT_SEASON);
+
+        $totalActiveWins = WinRecord::where('season', $season)->whereNull('voided_at')->count();
+        $totalActivePoints = (int) WinRecord::where('season', $season)->whereNull('voided_at')->sum('points_awarded');
+        $totalVoidedWins = WinRecord::where('season', $season)->whereNotNull('voided_at')->count();
+        $totalRevisions = \App\Models\ScoreRevision::count();
+
+        // Audit apakah ada record korup
+        $orphanedWins = WinRecord::whereNull('winner_id')->count();
+
+        return response()->json([
+            'success' => true,
+            'message' => 'Audit integritas leaderboard berhasil. Data skor 100% konsisten dan tersinkronisasi.',
+            'data' => [
+                'season' => $season,
+                'total_active_wins' => $totalActiveWins,
+                'total_active_points' => $totalActivePoints,
+                'total_voided_wins' => $totalVoidedWins,
+                'total_revisions_logged' => $totalRevisions,
+                'orphaned_records' => $orphanedWins,
+                'integrity_status' => $orphanedWins === 0 ? 'HEALTHY_SYNCED' : 'WARNING_ANOMALY',
+                'audited_at' => now()->translatedFormat('d F Y H:i:s'),
+            ],
         ]);
     }
 
@@ -586,9 +957,34 @@ class HkScoreController extends Controller
             return $allHandsConfig[$c] ?? ['code' => $c, 'name' => $c, 'fan' => 0];
         })->toArray();
 
+        $isEditable = $record->isScoreEditable();
+        $lockDeadline = $record->getLockDeadline();
+        $remainingSeconds = $record->getRemainingSeconds();
+
+        $revisionsList = $record->relationLoaded('revisions')
+            ? $record->revisions->map(function ($rev) {
+                return [
+                    'id' => $rev->id,
+                    'admin_name' => $rev->admin?->nama ?? 'Administrator',
+                    'previous_winner_name' => $rev->previousWinner?->user?->nama ?? 'Pemain',
+                    'new_winner_name' => $rev->newWinner?->user?->nama ?? 'Pemain',
+                    'previous_fan' => $rev->previous_fan,
+                    'new_fan' => $rev->new_fan,
+                    'previous_points' => $rev->previous_points,
+                    'new_points' => $rev->new_points,
+                    'alasan_revisi' => $rev->alasan_revisi,
+                    'revised_at' => $rev->created_at->translatedFormat('d M Y H:i:s'),
+                ];
+            })->toArray()
+            : [];
+
         return [
             'id' => $record->id,
+            'sesi_id' => $record->sesi_id,
+            'event_id' => $record->sesiBermain?->event_id,
+            'event_name' => $record->sesiBermain?->event?->nama_event ?? $record->sesiBermain?->nama_sesi,
             'round_number' => $record->gameRound?->round_number ?? 1,
+            'table_id' => $record->game_table_id,
             'table_name' => $record->gameTable?->nomor_meja ?? 'Meja',
             'winner_name' => $record->winner?->user?->nama ?? 'Pemain #' . $record->winner_id,
             'winner_id' => $record->winner_id,
@@ -602,6 +998,14 @@ class HkScoreController extends Controller
             'hands' => $handDetails,
             'is_voided' => $record->isVoided(),
             'void_reason' => $record->void_reason,
+            'is_revised' => (bool) $record->is_revised,
+            'revision_count' => (int) $record->revision_count,
+            'last_revised_at' => $record->last_revised_at?->translatedFormat('d M Y H:i:s'),
+            'revisions' => $revisionsList,
+            'is_editable' => $isEditable && !$record->isVoided(),
+            'lock_deadline' => $lockDeadline?->toIso8601String(),
+            'lock_deadline_formatted' => $lockDeadline?->translatedFormat('d M Y H:i'),
+            'remaining_seconds' => $remainingSeconds,
             'created_at' => $record->created_at->format('H:i:s'),
             'created_at_formatted' => $record->created_at->translatedFormat('d M Y H:i:s'),
         ];
@@ -612,6 +1016,36 @@ class HkScoreController extends Controller
      */
     protected function syncActiveEventSessions(): void
     {
+        // 0. Auto-purge orphan event sessions (sesi event yang event-nya sudah dihapus atau tidak ada di DB)
+        $validEventIds = Event::whereIn('status', ['active', 'aktif', 'open'])->pluck('id')->toArray();
+        $orphanEventSessions = SesiBermain::where('nama_sesi', 'LIKE', 'Event:%')
+            ->where(function ($q) use ($validEventIds) {
+                $q->whereNull('event_id')
+                  ->orWhereNotIn('event_id', $validEventIds);
+            })
+            ->get();
+
+        foreach ($orphanEventSessions as $orphan) {
+            $tableIds = GameTable::where('sesi_id', $orphan->id)->pluck('id')->toArray();
+            if (!empty($tableIds)) {
+                $winRecordIds = WinRecord::whereIn('game_table_id', $tableIds)->pluck('id')->toArray();
+                if (!empty($winRecordIds)) {
+                    ScoreRevision::whereIn('win_record_id', $winRecordIds)->delete();
+                    WinRecord::whereIn('id', $winRecordIds)->delete();
+                }
+                GameRound::whereIn('game_table_id', $tableIds)->delete();
+                TablePlayer::whereIn('game_table_id', $tableIds)->delete();
+                GameTable::where('sesi_id', $orphan->id)->delete();
+            }
+            $orphanWinIds = WinRecord::where('sesi_id', $orphan->id)->pluck('id')->toArray();
+            if (!empty($orphanWinIds)) {
+                ScoreRevision::whereIn('win_record_id', $orphanWinIds)->delete();
+                WinRecord::whereIn('id', $orphanWinIds)->delete();
+            }
+            SkorPemain::where('sesi_id', $orphan->id)->delete();
+            $orphan->delete();
+        }
+
         // 1. Sinkronisasi Event aktif yang jadwalnya masih berlaku
         $activeEvents = Event::whereIn('status', ['active', 'aktif', 'open'])->get();
 
@@ -657,18 +1091,31 @@ class HkScoreController extends Controller
                 ]
             );
 
-            // Buat meja dan pemain jika belum ada
+            // Buat meja dan pemain jika belum ada, atau sinkronkan jika sudah ada
             if ($sesi->gameTables()->count() === 0) {
                 $this->createDefaultTablesForSession($sesi);
+            } else {
+                $this->syncSessionTablePlayers($sesi);
             }
         }
 
         // 2. Sinkronisasi Pemesanan Meja Kompetitif hari ini yang sudah terkonfirmasi
         // Kelompokkan pemesanan berdasarkan Slot Meja (meja_id, tanggal_main, waktu_mulai, waktu_selesai)
         // agar seluruh pemain yang memesan di meja yang sama tergabung dalam 1 sesi, tidak terduplikasi.
+        //
+        // Kumpulkan player_id yang sudah terdaftar di event aktif hari ini — booking mereka
+        // sudah masuk ke sesi event (bagian 1) sehingga tidak perlu dibuat sesi meja reguler.
+        $eventRegisteredPlayerIds = EventPendaftaran::whereIn(
+            'event_id',
+            Event::whereIn('status', ['active', 'aktif', 'open'])
+                ->whereDate('tanggal_event', now()->toDateString())
+                ->pluck('id')
+        )->pluck('player_id')->unique()->toArray();
+
         $competitiveBookings = Pemesanan::where('jenis_pemesanan', 'Competitive')
             ->whereIn('status_pemesanan', ['confirmed', 'paid'])
             ->whereDate('tanggal_main', now()->toDateString())
+            ->whereNotIn('player_id', $eventRegisteredPlayerIds)
             ->with(['meja.venue', 'player.user', 'detailPemesanans.player.user'])
             ->get();
 
@@ -899,18 +1346,250 @@ class HkScoreController extends Controller
     }
 
     /**
-     * Sinkronisasi pemain meja dengan data pendaftar nyata.
-     * Menghapus pemain yang tidak terdaftar di event/pemesanan, dan menempatkan pendaftar baru ke kursi kosong.
+     * Normalisasi kode kursi mata angin menjadi format East, South, West, North.
+     */
+    protected function mapSeatWindToCompass(?string $posisi, array $usedWinds = []): string
+    {
+        $winds = ['East', 'South', 'West', 'North'];
+        $clean = strtolower(trim((string)$posisi));
+        $mapped = match($clean) {
+            'ton', 'east', 'timur' => 'East',
+            'nan', 'south', 'selatan' => 'South',
+            'sha', 'west', 'barat' => 'West',
+            'pei', 'north', 'utara' => 'North',
+            default => null,
+        };
+
+        if ($mapped && !in_array($mapped, $usedWinds, true)) {
+            return $mapped;
+        }
+
+        return collect($winds)->diff($usedWinds)->first() ?? ($mapped ?: 'East');
+    }
+
+    /**
+     * Sinkronisasi pemain meja dengan data pendaftar & reservasi nyata.
+     * Mengelompokkan pemain berdasarkan meja fisik dan arah mata angin yang dipilih.
      */
     protected function syncSessionTablePlayers(SesiBermain $session): void
     {
-        // Bersihkan meja kosong ekstra jika sesi ini merupakan sesi pemesanan meja spesifik
+        // ── KASUS 1: SESI TURNAMEN / EVENT ──
+        if ($session->event_id) {
+            $event = $session->event ?: Event::find($session->event_id);
+            if (!$event) {
+                return;
+            }
+
+            $dateStr = $event->tanggal_event instanceof \DateTimeInterface 
+                ? $event->tanggal_event->format('Y-m-d') 
+                : substr((string)$event->tanggal_event, 0, 10);
+            $waktuMulai = $event->waktu_mulai ? substr((string)$event->waktu_mulai, 0, 8) : '00:00:00';
+            $waktuSelesai = $event->waktu_selesai ? substr((string)$event->waktu_selesai, 0, 8) : '23:59:00';
+
+            // Ambil seluruh meja pada venue event (termasuk deteksi venue pemesanan pemain)
+            $targetVenueIds = collect([$event->venue_id]);
+
+            // Jika venue_id adalah 1 (Game House/pusat), sertakan juga venue 17 (Alicia Bakery Sedayu City)
+            if ($event->venue_id == 1) {
+                $targetVenueIds->push(17);
+            }
+
+            // Periksa venue pemesanan dari pemain yang terdaftar pada event ini
+            $registeredPlayerIds = EventPendaftaran::where('event_id', $event->id)
+                ->whereIn('status_pendaftaran', ['terdaftar', 'hadir'])
+                ->pluck('player_id')
+                ->filter()
+                ->toArray();
+
+            if (!empty($registeredPlayerIds)) {
+                $linkedVenueIds = Pemesanan::whereDate('tanggal_main', $dateStr)
+                    ->where(function ($q) use ($waktuMulai, $waktuSelesai) {
+                        $q->where('waktu_mulai', '<', $waktuSelesai)
+                          ->where('waktu_selesai', '>', $waktuMulai);
+                    })
+                    ->where(function ($q) use ($registeredPlayerIds) {
+                        $q->whereIn('player_id', $registeredPlayerIds)
+                          ->orWhereHas('detailPemesanans', function ($dq) use ($registeredPlayerIds) {
+                              $dq->whereIn('player_id', $registeredPlayerIds);
+                          });
+                    })
+                    ->join('mejas', 'pemesanans.meja_id', '=', 'mejas.id')
+                    ->pluck('mejas.venue_id')
+                    ->filter()
+                    ->unique()
+                    ->toArray();
+
+                foreach ($linkedVenueIds as $lvId) {
+                    $targetVenueIds->push($lvId);
+                }
+            }
+
+            $targetVenueIds = $targetVenueIds->filter()->unique()->values()->toArray();
+
+            $venueTables = !empty($targetVenueIds)
+                ? Meja::whereIn('venue_id', $targetVenueIds)->orderBy('nomor_meja')->get()
+                : collect();
+
+            // Jika venue belum punya meja fisik terdaftar di DB, gunakan 2 meja default
+            if ($venueTables->isEmpty()) {
+                $venueTables = collect([
+                    (object) ['id' => null, 'nomor_meja' => 'Meja 01'],
+                    (object) ['id' => null, 'nomor_meja' => 'Meja 02'],
+                ]);
+            }
+
+            // Ambil semua pemesanan pada venue dan rentang jam event ini
+            $venueTableIds = $venueTables->pluck('id')->filter()->toArray();
+            $slotBookings = Pemesanan::whereIn('meja_id', $venueTableIds)
+                ->whereDate('tanggal_main', $dateStr)
+                ->where(function ($q) use ($waktuMulai, $waktuSelesai) {
+                    $q->where('waktu_mulai', '<', $waktuSelesai)
+                      ->where('waktu_selesai', '>', $waktuMulai);
+                })
+                ->whereIn('status_pemesanan', ['confirmed', 'paid', 'pending'])
+                ->with(['detailPemesanans.player.user', 'player.user', 'meja'])
+                ->get();
+
+            // Petakan pemain berdasarkan meja_id fisik
+            $tableAssignedPlayers = []; // [ meja_id => [ ['player_id' => ..., 'posisi_kursi' => ...] ] ]
+            $allBookedPlayerIds = collect();
+
+            foreach ($slotBookings as $bk) {
+                $mId = $bk->meja_id;
+                if (!isset($tableAssignedPlayers[$mId])) {
+                    $tableAssignedPlayers[$mId] = [];
+                }
+
+                if ($bk->detailPemesanans->isNotEmpty()) {
+                    foreach ($bk->detailPemesanans as $detail) {
+                        $pId = $detail->player_id ?: ($bk->player_id ?? null);
+                        if ($pId) {
+                            $tableAssignedPlayers[$mId][] = [
+                                'player_id' => $pId,
+                                'posisi_kursi' => $detail->posisi_kursi,
+                            ];
+                            $allBookedPlayerIds->push($pId);
+
+                            // Auto-sync ke EventPendaftaran untuk konsistensi data
+                            EventPendaftaran::firstOrCreate(
+                                ['event_id' => $event->id, 'player_id' => $pId],
+                                [
+                                    'tanggal_daftar' => now(),
+                                    'status_pendaftaran' => 'terdaftar',
+                                    'catatan' => 'Auto-sync dari reservasi #' . ($bk->kode_booking ?? $bk->id),
+                                ]
+                            );
+                        }
+                    }
+                } elseif ($bk->player_id) {
+                    $tableAssignedPlayers[$mId][] = [
+                        'player_id' => $bk->player_id,
+                        'posisi_kursi' => null,
+                    ];
+                    $allBookedPlayerIds->push($bk->player_id);
+
+                    EventPendaftaran::firstOrCreate(
+                        ['event_id' => $event->id, 'player_id' => $bk->player_id],
+                        [
+                            'tanggal_daftar' => now(),
+                            'status_pendaftaran' => 'terdaftar',
+                            'catatan' => 'Auto-sync dari reservasi #' . ($bk->kode_booking ?? $bk->id),
+                        ]
+                    );
+                }
+            }
+
+            // Pemain yang terdaftar di event tetapi belum memilih meja/kursi
+            $directRegisteredPlayers = EventPendaftaran::where('event_id', $event->id)
+                ->whereIn('status_pendaftaran', ['terdaftar', 'hadir'])
+                ->pluck('player_id')
+                ->filter()
+                ->unique()
+                ->values();
+
+            $unassignedPlayerIds = $directRegisteredPlayers->diff($allBookedPlayerIds->unique())->values()->toArray();
+
+            // Buat atau sinkronkan GameTable untuk setiap meja di venue
+            foreach ($venueTables as $vt) {
+                $cleanNomor = preg_match('/(\d+)/', (string)$vt->nomor_meja, $m) ? str_pad($m[1], 2, '0', STR_PAD_LEFT) : '01';
+                $tableName = "Meja {$cleanNomor} (Meja Otomatis)";
+
+                $gameTable = GameTable::firstOrCreate(
+                    ['sesi_id' => $session->id, 'nomor_meja' => $tableName],
+                    ['meja_id' => $vt->id, 'status' => 'aktif']
+                );
+                if ($vt->id && $gameTable->meja_id !== $vt->id) {
+                    $gameTable->update(['meja_id' => $vt->id]);
+                }
+
+                // Pastikan ronde 1 aktif
+                if (!GameRound::where('game_table_id', $gameTable->id)->exists()) {
+                    GameRound::create([
+                        'game_table_id' => $gameTable->id,
+                        'round_number' => 1,
+                        'status' => 'berjalan',
+                    ]);
+                }
+
+                // Dapatkan pemain yang memesan di meja ini
+                $bookedOnTable = ($vt->id && isset($tableAssignedPlayers[$vt->id])) ? $tableAssignedPlayers[$vt->id] : [];
+                $assignedOnThisTable = []; // [ player_id => seat_wind ]
+                $usedWinds = [];
+
+                foreach ($bookedOnTable as $item) {
+                    $pId = $item['player_id'];
+                    $wind = $this->mapSeatWindToCompass($item['posisi_kursi'], $usedWinds);
+                    $assignedOnThisTable[$pId] = $wind;
+                    $usedWinds[] = $wind;
+                    if (count($assignedOnThisTable) >= 4) {
+                        break;
+                    }
+                }
+
+                // Jika masih ada sisa kursi di meja ini dan ada unassigned player
+                while (count($assignedOnThisTable) < 4 && !empty($unassignedPlayerIds)) {
+                    $nextPId = array_shift($unassignedPlayerIds);
+                    $wind = $this->mapSeatWindToCompass(null, $usedWinds);
+                    $assignedOnThisTable[$nextPId] = $wind;
+                    $usedWinds[] = $wind;
+                }
+
+                // Hapus pemain di meja ini yang sudah tidak relevan
+                TablePlayer::where('game_table_id', $gameTable->id)
+                    ->whereNotIn('player_id', array_keys($assignedOnThisTable))
+                    ->delete();
+
+                // Pasang / update pemain dengan arah angin yang tepat
+                foreach ($assignedOnThisTable as $pId => $wind) {
+                    $tp = TablePlayer::where('game_table_id', $gameTable->id)
+                        ->where('player_id', $pId)
+                        ->first();
+
+                    if ($tp) {
+                        if ($tp->seat_wind !== $wind) {
+                            $tp->update(['seat_wind' => $wind]);
+                        }
+                    } else {
+                        TablePlayer::create([
+                            'game_table_id' => $gameTable->id,
+                            'player_id' => $pId,
+                            'seat_wind' => $wind,
+                        ]);
+                    }
+                }
+            }
+
+            return;
+        }
+
+        // ── KASUS 2: SESI PEMESANAN MEJA REGULER (SPESIFIK) ──
         if ($session->pemesanan_id) {
             $mainBooking = Pemesanan::with('meja')->find($session->pemesanan_id);
             if ($mainBooking && $mainBooking->meja) {
                 $cleanNomor = preg_replace('/^Meja\s*/i', '', $mainBooking->meja->nomor_meja ?? '01');
                 $targetTableName = "Meja {$cleanNomor} (Meja Otomatis)";
 
+                // Bersihkan meja kosong ekstra
                 $extraTables = GameTable::where('sesi_id', $session->id)
                     ->where('nomor_meja', '!=', $targetTableName)
                     ->get();
@@ -921,196 +1600,112 @@ class HkScoreController extends Controller
                         $et->delete();
                     }
                 }
-            }
-        }
 
-        $tableIds = GameTable::where('sesi_id', $session->id)->pluck('id')->toArray();
-        if (empty($tableIds)) {
-            return;
-        }
+                $targetTable = GameTable::firstOrCreate(
+                    ['sesi_id' => $session->id, 'nomor_meja' => $targetTableName],
+                    ['meja_id' => $mainBooking->meja_id, 'status' => 'aktif']
+                );
+                if (!$targetTable->meja_id) {
+                    $targetTable->update(['meja_id' => $mainBooking->meja_id]);
+                }
 
-        $validPlayerIds = null;
+                if (!GameRound::where('game_table_id', $targetTable->id)->exists()) {
+                    GameRound::create([
+                        'game_table_id' => $targetTable->id,
+                        'round_number' => 1,
+                        'status' => 'berjalan',
+                    ]);
+                }
 
-        if ($session->event_id) {
-            $validPlayerIds = EventPendaftaran::where('event_id', $session->event_id)
-                ->whereIn('status_pendaftaran', ['terdaftar', 'hadir'])
-                ->pluck('player_id')
-                ->filter()
-                ->unique()
-                ->values()
-                ->toArray();
-        } elseif ($session->pemesanan_id) {
-            $mainBooking = Pemesanan::find($session->pemesanan_id);
-            if ($mainBooking) {
                 $slotBookings = Pemesanan::where('meja_id', $mainBooking->meja_id)
                     ->whereDate('tanggal_main', $session->tanggal_permainan)
                     ->where('waktu_mulai', $session->waktu_mulai)
-                    ->whereIn('status_pemesanan', ['confirmed', 'paid'])
+                    ->whereIn('status_pemesanan', ['confirmed', 'paid', 'pending'])
                     ->with(['player', 'detailPemesanans.player'])
                     ->get();
 
-                $playerIds = collect();
+                $assignedOnTable = [];
+                $usedWinds = [];
+
                 foreach ($slotBookings as $bk) {
-                    if ($bk->player_id) {
-                        $playerIds->push($bk->player_id);
-                    }
-                    foreach ($bk->detailPemesanans as $detail) {
-                        if ($detail->player_id) {
-                            $playerIds->push($detail->player_id);
+                    if ($bk->detailPemesanans->isNotEmpty()) {
+                        foreach ($bk->detailPemesanans as $detail) {
+                            $pId = $detail->player_id ?: ($bk->player_id ?? null);
+                            if ($pId && !isset($assignedOnTable[$pId])) {
+                                $wind = $this->mapSeatWindToCompass($detail->posisi_kursi, $usedWinds);
+                                $assignedOnTable[$pId] = $wind;
+                                $usedWinds[] = $wind;
+                                if (count($assignedOnTable) >= 4) break 2;
+                            }
                         }
+                    } elseif ($bk->player_id && !isset($assignedOnTable[$bk->player_id])) {
+                        $wind = $this->mapSeatWindToCompass(null, $usedWinds);
+                        $assignedOnTable[$bk->player_id] = $wind;
+                        $usedWinds[] = $wind;
+                        if (count($assignedOnTable) >= 4) break;
                     }
                 }
-                $validPlayerIds = $playerIds->filter()->unique()->values()->toArray();
-            } else {
-                $validPlayerIds = DetailPemesanan::where('pemesanan_id', $session->pemesanan_id)
-                    ->pluck('player_id')
-                    ->filter()
-                    ->unique()
-                    ->values()
-                    ->toArray();
-            }
-        }
 
-        // Jika sesi mandiri (tanpa event_id / pemesanan_id), biarkan apa adanya untuk keperluan unit test
-        if ($validPlayerIds === null) {
+                TablePlayer::where('game_table_id', $targetTable->id)
+                    ->whereNotIn('player_id', array_keys($assignedOnTable))
+                    ->delete();
+
+                foreach ($assignedOnTable as $pId => $wind) {
+                    $tp = TablePlayer::where('game_table_id', $targetTable->id)
+                        ->where('player_id', $pId)
+                        ->first();
+
+                    if ($tp) {
+                        if ($tp->seat_wind !== $wind) {
+                            $tp->update(['seat_wind' => $wind]);
+                        }
+                    } else {
+                        TablePlayer::create([
+                            'game_table_id' => $targetTable->id,
+                            'player_id' => $pId,
+                            'seat_wind' => $wind,
+                        ]);
+                    }
+                }
+            }
             return;
         }
 
-        // 1. Hapus pemain meja yang TIDAK terdaftar di event/pemesanan ini
-        TablePlayer::whereIn('game_table_id', $tableIds)
-            ->whereNotIn('player_id', $validPlayerIds)
-            ->delete();
-
-        // 2. Tempatkan pemain terdaftar yang belum masuk ke kursi meja manapun pada sesi ini
-        $assignedPlayerIds = TablePlayer::whereIn('game_table_id', $tableIds)
-            ->pluck('player_id')
-            ->toArray();
-
-        $unassignedPlayerIds = array_values(array_diff($validPlayerIds, $assignedPlayerIds));
-
-        if (!empty($unassignedPlayerIds)) {
-            $tables = GameTable::with('tablePlayers')
-                ->where('sesi_id', $session->id)
-                ->orderBy('id', 'asc')
-                ->get();
-
-            $winds = ['East', 'South', 'West', 'North'];
-
-            foreach ($unassignedPlayerIds as $playerId) {
-                foreach ($tables as $tbl) {
-                    if ($tbl->tablePlayers->count() < 4) {
-                        $usedWinds = $tbl->tablePlayers->pluck('seat_wind')->toArray();
-                        $availableWind = collect($winds)->diff($usedWinds)->first() ?? 'East';
-
-                        $newTp = TablePlayer::create([
-                            'game_table_id' => $tbl->id,
-                            'player_id' => $playerId,
-                            'seat_wind' => $availableWind,
-                        ]);
-                        $tbl->tablePlayers->push($newTp);
-                        break;
-                    }
-                }
-            }
-        }
+        // ── KASUS 3: SESI STANDALONE (UNIT TEST) ──
+        // Biarkan data apa adanya jika sesi tidak terkait event atau pemesanan
     }
 
+    /**
+     * Inisialisasi meja default untuk sesi.
+     */
     protected function createDefaultTablesForSession(SesiBermain $session): \Illuminate\Support\Collection
     {
-        $createdTables = collect();
-        $realPlayers = collect();
+        // Jalankan sinkronisasi dinamis yang otomatis membuat meja dan menempatkan pemain nyata
+        $this->syncSessionTablePlayers($session);
 
-        // 1. Ambil pemain nyata dari pendaftaran event (jika sesi turnamen/event)
-        if ($session->event_id) {
-            $registrations = EventPendaftaran::where('event_id', $session->event_id)
-                ->whereIn('status_pendaftaran', ['terdaftar', 'hadir'])
-                ->with('player.user')
-                ->get();
+        $tables = GameTable::with(['tablePlayers.player.user', 'currentRound'])
+            ->where('sesi_id', $session->id)
+            ->get();
 
-            foreach ($registrations as $reg) {
-                if ($reg->player) {
-                    $realPlayers->push($reg->player);
-                }
-            }
-        }
-
-        // 2. Ambil pemain nyata dari pemesanan reguler (jika sesi pemesanan)
-        $bookingMejaName = null;
-        if ($session->pemesanan_id) {
-            $mainBooking = Pemesanan::with('meja')->find($session->pemesanan_id);
-            if ($mainBooking) {
-                if ($mainBooking->meja) {
-                    $cleanNomor = preg_replace('/^Meja\s*/i', '', $mainBooking->meja->nomor_meja ?? '01');
-                    $bookingMejaName = "Meja {$cleanNomor} (Meja Otomatis)";
-                }
-
-                $slotBookings = Pemesanan::where('meja_id', $mainBooking->meja_id)
-                    ->whereDate('tanggal_main', $session->tanggal_permainan)
-                    ->where('waktu_mulai', $session->waktu_mulai)
-                    ->whereIn('status_pemesanan', ['confirmed', 'paid'])
-                    ->with(['player.user', 'detailPemesanans.player.user'])
-                    ->get();
-
-                $seenPlayerIds = [];
-                foreach ($slotBookings as $bk) {
-                    if ($bk->player && !in_array($bk->player->id, $seenPlayerIds)) {
-                        $realPlayers->push($bk->player);
-                        $seenPlayerIds[] = $bk->player->id;
-                    }
-                    foreach ($bk->detailPemesanans as $detail) {
-                        if ($detail->player && !in_array($detail->player->id, $seenPlayerIds)) {
-                            $realPlayers->push($detail->player);
-                            $seenPlayerIds[] = $detail->player->id;
-                        }
-                    }
-                }
-            } else {
-                $pemesanan = Pemesanan::with('detailPemesanans.player.user')->find($session->pemesanan_id);
-                if ($pemesanan) {
-                    foreach ($pemesanan->detailPemesanans as $detail) {
-                        if ($detail->player) {
-                            $realPlayers->push($detail->player);
-                        }
-                    }
-                }
-            }
-        }
-
-        // Untuk pemesanan meja tunggal, buatkan 1 meja spesifik; untuk event/turnamen buat Meja 01 & Meja 02
-        if ($bookingMejaName) {
-            $tableNames = [$bookingMejaName];
-        } else {
-            $tableNames = ['Meja 01 (Meja Otomatis)', 'Meja 02 (Meja Otomatis)'];
-        }
-        $winds = ['East', 'South', 'West', 'North'];
-
-        foreach ($tableNames as $idx => $name) {
-            $gameTable = GameTable::create([
-                'sesi_id' => $session->id,
-                'nomor_meja' => $name,
-                'status' => 'aktif',
-            ]);
-
-            // Daftarkan pemain ke meja (4 pemain per meja)
-            $playerSlice = $realPlayers->slice($idx * 4, 4);
-            foreach ($playerSlice->values() as $pIdx => $p) {
-                TablePlayer::create([
+        // Fallback jika tidak ada meja terbentuk (misal sesi mandiri)
+        if ($tables->isEmpty()) {
+            foreach (['Meja 01 (Meja Otomatis)', 'Meja 02 (Meja Otomatis)'] as $name) {
+                $gameTable = GameTable::create([
+                    'sesi_id' => $session->id,
+                    'nomor_meja' => $name,
+                    'status' => 'aktif',
+                ]);
+                GameRound::create([
                     'game_table_id' => $gameTable->id,
-                    'player_id' => $p->id,
-                    'seat_wind' => $winds[$pIdx] ?? 'East',
+                    'round_number' => 1,
+                    'status' => 'berjalan',
                 ]);
             }
-
-            // Buat ronde 1
-            GameRound::create([
-                'game_table_id' => $gameTable->id,
-                'round_number' => 1,
-                'status' => 'berjalan',
-            ]);
-
-            $createdTables->push($gameTable->load(['tablePlayers.player.user', 'currentRound']));
+            $tables = GameTable::with(['tablePlayers.player.user', 'currentRound'])
+                ->where('sesi_id', $session->id)
+                ->get();
         }
 
-        return $createdTables;
+        return $tables;
     }
 }

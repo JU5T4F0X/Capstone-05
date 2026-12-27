@@ -26,6 +26,7 @@ import {
   Home,
   Trophy,
   Ticket,
+  LogIn,
 } from 'lucide-react';
 import ApiClient, { ApiEvent } from '@/lib/api';
 import { useAuth } from '@/context/AuthContext';
@@ -731,6 +732,43 @@ export default function EventDetailPage() {
                       </button>
                     </div>
                   </div>
+                ) : !user ? (
+                  /* ── Pengunjung Belum Login: Wajib Login / Daftar Sebelum Memesan ── */
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                    <Link
+                      href={`/login?redirect=/events/${id}`}
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        gap: '8px',
+                        width: '100%',
+                        padding: '13px 18px',
+                        borderRadius: '8px',
+                        backgroundColor: '#183629',
+                        color: '#FAF8F5',
+                        fontSize: '0.9rem',
+                        fontWeight: 700,
+                        textDecoration: 'none',
+                        boxShadow: '0 2px 8px rgba(24, 54, 41, 0.25)',
+                        transition: 'all 0.15s ease'
+                      }}
+                    >
+                      <LogIn size={16} />
+                      <span>Masuk untuk Pesan Kursi</span>
+                      <ChevronRight size={16} />
+                    </Link>
+
+                    <div style={{ textAlign: 'center', fontSize: '0.8rem', color: '#5A675E', marginTop: '4px' }}>
+                      Belum memiliki akun pemain?{' '}
+                      <Link
+                        href={`/register?redirect=/events/${id}`}
+                        style={{ color: '#004F27', fontWeight: 700, textDecoration: 'underline' }}
+                      >
+                        Daftar Akun Baru
+                      </Link>
+                    </div>
+                  </div>
                 ) : (
                   <>
                     <button
@@ -791,7 +829,8 @@ export default function EventDetailPage() {
                             fontSize: '0.85rem',
                             fontWeight: 800,
                             textDecoration: 'none',
-                            boxShadow: '0 2px 6px rgba(226, 188, 85, 0.35)',
+                            border: '1px solid #C9A440',
+                            boxShadow: '0 1px 3px rgba(0, 0, 0, 0.12)',
                             transition: 'all 0.15s ease'
                           }}
                         >
@@ -800,18 +839,6 @@ export default function EventDetailPage() {
                         </Link>
                       );
                     })()}
-
-                    {!user && (
-                      <div style={{ marginTop: '12px', textAlign: 'center', fontSize: '0.8rem', color: '#5A675E' }}>
-                        Wajib login untuk mendaftar event.{' '}
-                        <Link
-                          href={`/login?redirect=/events/${id}`}
-                          style={{ color: '#004F27', fontWeight: 700, textDecoration: 'underline' }}
-                        >
-                          Masuk ke Akun
-                        </Link>
-                      </div>
-                    )}
                   </>
                 )}
 

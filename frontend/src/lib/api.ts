@@ -276,10 +276,11 @@ export class ApiClient {
   }
 
   // Event Endpoints (User & Admin)
-  public static async getEvents(params?: { q?: string; status?: string }): Promise<ApiResponse<ApiEvent[]>> {
+  public static async getEvents(params?: { q?: string; status?: string; sort_order?: 'asc' | 'desc' | string }): Promise<ApiResponse<ApiEvent[]>> {
     const query = new URLSearchParams();
     if (params?.q) query.append('q', params.q);
     if (params?.status) query.append('status', params.status);
+    if (params?.sort_order) query.append('sort_order', params.sort_order);
     const qs = query.toString() ? `?${query.toString()}` : '';
     return this.request<ApiEvent[]>(`/events${qs}`);
   }
@@ -374,10 +375,11 @@ export class ApiClient {
   }
 
   // Jadwal Endpoints
-  public static async getJadwal(params?: { venue_id?: string | number; tanggal?: string }): Promise<ApiResponse<ApiJadwalData>> {
+  public static async getJadwal(params?: { venue_id?: string | number; tanggal?: string; sort_order?: 'asc' | 'desc' | string }): Promise<ApiResponse<ApiJadwalData>> {
     const query = new URLSearchParams();
     if (params?.venue_id) query.append('venue_id', String(params.venue_id));
     if (params?.tanggal) query.append('tanggal', params.tanggal);
+    if (params?.sort_order) query.append('sort_order', params.sort_order);
     const qs = query.toString() ? `?${query.toString()}` : '';
     return this.request<ApiJadwalData>(`/jadwal${qs}`);
   }
@@ -398,6 +400,7 @@ export class ApiClient {
     kursi_pilihan?: 'ton' | 'nan' | 'sha' | 'pei';
     metode_pembayaran?: string;
     total_biaya?: number;
+    pilihan_bayar?: 'bayar_nanti' | 'bayar_langsung';
   }): Promise<ApiResponse<any>> {
     return this.request('/pemesanans', {
       method: 'POST',
@@ -408,6 +411,53 @@ export class ApiClient {
   public static async cancelBooking(id: number): Promise<ApiResponse> {
     return this.request(`/pemesanans/${id}/cancel`, {
       method: 'PUT',
+    });
+  }
+
+  public static async bayarOnline(id: number | string): Promise<ApiResponse<{
+    pemesanan_id: number;
+    kode_booking: string;
+    order_id: string;
+    snap_token: string;
+    total_bayar: number;
+  }>> {
+    const cleanId = typeof id === 'string' && id.includes('BOK-')
+      ? parseInt(id.split('BOK-')[1].replace(/^0+/, ''), 10)
+      : id;
+    return this.request(`/pemesanans/${cleanId}/bayar-online`, {
+      method: 'POST',
+    });
+  }
+
+  public static async gantiKursi(
+    id: number,
+    payload: { meja_id: number; kursi_baru: string }
+  ): Promise<ApiResponse<any>> {
+    return this.request(`/pemesanans/${id}/ganti-kursi`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  }
+
+  public static async adminBayarCash(id: number): Promise<ApiResponse<any>> {
+    return this.request(`/pemesanans/${id}/bayar-cash`, {
+      method: 'POST',
+    });
+  }
+
+  public static async adminRejectBooking(id: number): Promise<ApiResponse<any>> {
+    return this.request(`/pemesanans/${id}/reject`, {
+      method: 'POST',
+    });
+  }
+
+  public static async adminSwitchSeat(
+    id: number,
+    payload: { meja_id: number; kursi_baru: string; swap_with_pemesanan_id?: number }
+  ): Promise<ApiResponse<any>> {
+    return this.request(`/pemesanans/${id}/admin-switch-seat`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
     });
   }
 
@@ -561,6 +611,43 @@ export class ApiClient {
     return this.request<any>(`/hk/win-records/${recordId}/void`, {
       method: 'POST',
       body: JSON.stringify({ reason }),
+    });
+  }
+
+  public static async reviseHkWin(
+    recordId: number,
+    payload: {
+      winner_id: number;
+      win_method: 'self_draw' | 'discard';
+      discarder_id?: number | null;
+      hand_codes: string[];
+      alasan_revisi: string;
+    }
+  ): Promise<ApiResponse<any>> {
+    return this.request<any>(`/hk/win-records/${recordId}/revise`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  }
+
+  public static async getHkPlayerLedger(playerId: number): Promise<ApiResponse<any>> {
+    return this.request<any>(`/hk/player-ledger/${playerId}`);
+  }
+
+  public static async getHkMatchExplorer(params?: {
+    event_id?: number;
+    session_id?: number;
+  }): Promise<ApiResponse<any[]>> {
+    const q = new URLSearchParams();
+    if (params?.event_id) q.set('event_id', String(params.event_id));
+    if (params?.session_id) q.set('session_id', String(params.session_id));
+    const queryStr = q.toString() ? `?${q.toString()}` : '';
+    return this.request<any[]>(`/hk/match-explorer${queryStr}`);
+  }
+
+  public static async verifyAndSyncHkScores(): Promise<ApiResponse<any>> {
+    return this.request<any>('/hk/leaderboard/verify-sync', {
+      method: 'POST',
     });
   }
 

@@ -45,6 +45,7 @@ function JadwalContent() {
     try {
       const res = await ApiClient.getJadwal({
         venue_id: venueFilter !== 'all' ? venueFilter : undefined,
+        sort_order: 'desc',
       });
 
       if (res.success && res.data) {
@@ -65,7 +66,7 @@ function JadwalContent() {
 
   // Client-side filtering: Halaman Jadwal HANYA menampilkan permainan yang di-set di Game House (Non-Event)
   const filteredEvents = useMemo(() => {
-    return (jadwal.events || []).filter((item) => {
+    const list = (jadwal.events || []).filter((item) => {
       // Cegah item jenis 'Event' (turnamen) agar tidak tertampil di halaman Jadwal
       if (item.tipe === 'event' || (item.jenis_event && item.jenis_event.toLowerCase() === 'event')) {
         return false;
@@ -75,6 +76,21 @@ function JadwalContent() {
         item.venue?.toLowerCase().includes(venueFilter.toLowerCase());
 
       return matchVenue;
+    });
+
+    // Urutkan jadwal terbaru di paling atas (tanggal DESC, lalu waktu DESC, lalu ID DESC)
+    return [...list].sort((a, b) => {
+      const dateA = a.tanggal ? new Date(a.tanggal).getTime() : 0;
+      const dateB = b.tanggal ? new Date(b.tanggal).getTime() : 0;
+      if (dateB !== dateA) {
+        return dateB - dateA;
+      }
+      const timeA = a.waktu || '';
+      const timeB = b.waktu || '';
+      if (timeB !== timeA) {
+        return timeB.localeCompare(timeA);
+      }
+      return Number(b.event_id || 0) - Number(a.event_id || 0);
     });
   }, [jadwal.events, venueFilter]);
 

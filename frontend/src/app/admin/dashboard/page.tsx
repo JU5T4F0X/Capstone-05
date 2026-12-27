@@ -39,7 +39,8 @@ import {
   Phone,
   Mail,
   UserCheck,
-  AlertTriangle
+  AlertTriangle,
+  ArrowRightLeft,
 } from 'lucide-react';
 
 interface Transaction {
@@ -617,6 +618,80 @@ function AdminDashboardContent() {
   const [bookingSearch, setBookingSearch] = useState('');
   const [selectedBookingModal, setSelectedBookingModal] = useState<Booking | null>(null);
 
+  // State & Handler Admin Verifikasi Cash, Reject, dan Switch Seat
+  const [adminSwitchModalOpen, setAdminSwitchModalOpen] = useState(false);
+  const [adminSwitchMode, setAdminSwitchMode] = useState<'empty' | 'swap'>('empty');
+  const [adminTargetTableId, setAdminTargetTableId] = useState<number>(1);
+  const [adminTargetSeat, setAdminTargetSeat] = useState<string>('ton');
+  const [adminSwapTargetBookingId, setAdminSwapTargetBookingId] = useState<string>('');
+  const [adminSwitching, setAdminSwitching] = useState(false);
+
+  const handleVerifyCash = async (bookingId: string) => {
+    try {
+      const res = await ApiClient.adminBayarCash(Number(bookingId));
+      if (res.success) {
+        showToast('Pembayaran tunai di kasir berhasil diverifikasi! Status menjadi Terkonfirmasi (Lunas).');
+        setSelectedBookingModal(null);
+        fetchStats();
+      } else {
+        showToast(res.message || 'Gagal memverifikasi pembayaran tunai.');
+      }
+    } catch (err: any) {
+      showToast(err?.message || 'Kendala koneksi ke server.');
+    }
+  };
+
+  const handleRejectBooking = async (bookingId: string) => {
+    try {
+      const res = await ApiClient.adminRejectBooking(Number(bookingId));
+      if (res.success) {
+        showToast('Pemesanan berhasil ditolak & kursi telah dibuka kembali untuk pemain lain.');
+        setSelectedBookingModal(null);
+        fetchStats();
+      } else {
+        showToast(res.message || 'Gagal menolak pemesanan.');
+      }
+    } catch (err: any) {
+      showToast(err?.message || 'Kendala koneksi ke server.');
+    }
+  };
+
+  const handleOpenAdminSwitch = () => {
+    setAdminTargetTableId(1);
+    setAdminTargetSeat('ton');
+    setAdminSwapTargetBookingId('');
+    setAdminSwitchMode('empty');
+    setAdminSwitchModalOpen(true);
+  };
+
+  const handleExecuteAdminSwitch = async () => {
+    if (!selectedBookingModal) return;
+    setAdminSwitching(true);
+    try {
+      const payload: any = {
+        meja_id: adminTargetTableId,
+        kursi_baru: adminTargetSeat,
+      };
+      if (adminSwitchMode === 'swap' && adminSwapTargetBookingId) {
+        payload.swap_with_pemesanan_id = Number(adminSwapTargetBookingId);
+      }
+
+      const res = await ApiClient.adminSwitchSeat(Number(selectedBookingModal.id), payload);
+      if (res.success) {
+        showToast(res.message || 'Pergantian kursi berhasil diperbarui secara tersentralisasi!');
+        setAdminSwitchModalOpen(false);
+        setSelectedBookingModal(null);
+        fetchStats();
+      } else {
+        showToast(res.message || 'Gagal memperbarui alokasi kursi.');
+      }
+    } catch (err: any) {
+      showToast(err?.message || 'Kendala server.');
+    } finally {
+      setAdminSwitching(false);
+    }
+  };
+
   const filteredBookings = useMemo(() => {
     return bookings.filter(b => {
       if (bookingFilter === 'confirmed' && b.status !== 'confirmed') return false;
@@ -634,6 +709,20 @@ function AdminDashboardContent() {
       return true;
     });
   }, [bookings, bookingFilter, bookingSearch]);
+
+  const [adminBookingPage, setAdminBookingPage] = useState(1);
+  const ADMIN_BOOKINGS_PER_PAGE = 10;
+
+  useEffect(() => {
+    setAdminBookingPage(1);
+  }, [bookingFilter, bookingSearch]);
+
+  const totalAdminBookingPages = Math.ceil(filteredBookings.length / ADMIN_BOOKINGS_PER_PAGE) || 1;
+
+  const paginatedAdminBookings = useMemo(() => {
+    const start = (adminBookingPage - 1) * ADMIN_BOOKINGS_PER_PAGE;
+    return filteredBookings.slice(start, start + ADMIN_BOOKINGS_PER_PAGE);
+  }, [filteredBookings, adminBookingPage]);
 
   // ── 3. SKOR & LEADERBOARD DATA (Real API Integration) ──
   const [selectedEventId, setSelectedEventId] = useState<string>('');
@@ -1719,7 +1808,7 @@ function AdminDashboardContent() {
                         </tr>
                       </thead>
                       <tbody>
-                        {filteredBookings.map((b) => (
+                        {paginatedAdminBookings.map((b) => (
                           <tr key={b.id}>
                             <td>
                               <div style={{ fontWeight: 800, color: '#183629', fontSize: '13px' }}>
@@ -1787,6 +1876,91 @@ function AdminDashboardContent() {
                     </table>
                   </div>
                 </div>
+
+                {/* Pagination Controls Pemesanan Admin (10 per halaman) */}
+                {totalAdminBookingPages > 1 && (
+                  <div style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    flexWrap: 'wrap',
+                    gap: '12px',
+                    padding: '14px 18px',
+                    backgroundColor: '#FFFFFF',
+                    borderRadius: '12px',
+                    border: '1px solid #D7E6DB',
+                    boxShadow: '0 1px 4px rgba(0,0,0,0.02)'
+                  }}>
+                    <div style={{ fontSize: '12.5px', color: '#5A675E' }}>
+                      Menampilkan <strong style={{ color: '#183629' }}>{(adminBookingPage - 1) * ADMIN_BOOKINGS_PER_PAGE + 1}</strong> - <strong style={{ color: '#183629' }}>{Math.min(adminBookingPage * ADMIN_BOOKINGS_PER_PAGE, filteredBookings.length)}</strong> dari <strong style={{ color: '#183629' }}>{filteredBookings.length}</strong> reservasi
+                    </div>
+
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                      <button
+                        type="button"
+                        onClick={() => setAdminBookingPage(p => Math.max(1, p - 1))}
+                        disabled={adminBookingPage === 1}
+                        style={{
+                          padding: '6px 12px',
+                          borderRadius: '6px',
+                          border: '1px solid #CBD5E1',
+                          backgroundColor: '#FFFFFF',
+                          fontSize: '12px',
+                          fontWeight: 600,
+                          cursor: adminBookingPage === 1 ? 'not-allowed' : 'pointer',
+                          opacity: adminBookingPage === 1 ? 0.45 : 1,
+                          color: '#334155'
+                        }}
+                      >
+                        Sebelumnya
+                      </button>
+
+                      {Array.from({ length: totalAdminBookingPages }).map((_, idx) => {
+                        const pageNum = idx + 1;
+                        const isCurrent = pageNum === adminBookingPage;
+                        return (
+                          <button
+                            key={pageNum}
+                            type="button"
+                            onClick={() => setAdminBookingPage(pageNum)}
+                            style={{
+                              width: '30px',
+                              height: '30px',
+                              borderRadius: '6px',
+                              border: isCurrent ? '1px solid #004F27' : '1px solid #CBD5E1',
+                              backgroundColor: isCurrent ? '#004F27' : '#FFFFFF',
+                              color: isCurrent ? '#FFFFFF' : '#334155',
+                              fontSize: '12px',
+                              fontWeight: 700,
+                              cursor: 'pointer'
+                            }}
+                          >
+                            {pageNum}
+                          </button>
+                        );
+                      })}
+
+                      <button
+                        type="button"
+                        onClick={() => setAdminBookingPage(p => Math.min(totalAdminBookingPages, p + 1))}
+                        disabled={adminBookingPage === totalAdminBookingPages}
+                        style={{
+                          padding: '6px 12px',
+                          borderRadius: '6px',
+                          border: '1px solid #CBD5E1',
+                          backgroundColor: '#FFFFFF',
+                          fontSize: '12px',
+                          fontWeight: 600,
+                          cursor: adminBookingPage === totalAdminBookingPages ? 'not-allowed' : 'pointer',
+                          opacity: adminBookingPage === totalAdminBookingPages ? 0.45 : 1,
+                          color: '#334155'
+                        }}
+                      >
+                        Selanjutnya
+                      </button>
+                    </div>
+                  </div>
+                )}
 
               </div>
             )}
@@ -2906,13 +3080,228 @@ function AdminDashboardContent() {
               </div>
             </div>
 
-            <div className="adm-modal-footer">
+            <div className="adm-modal-footer" style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', justifyContent: 'space-between' }}>
+              <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                {selectedBookingModal.status === 'pending' && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => handleVerifyCash(selectedBookingModal.id)}
+                      style={{
+                        padding: '8px 14px',
+                        borderRadius: '8px',
+                        backgroundColor: '#004F27',
+                        color: '#FFFFFF',
+                        border: 'none',
+                        fontWeight: 700,
+                        fontSize: '12px',
+                        cursor: 'pointer',
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: '6px'
+                      }}
+                      title="Verifikasi jika pemain membayar tunai langsung di kasir venue"
+                    >
+                      <CreditCard size={14} />
+                      <span>Verifikasi Bayar Tunai (Cash)</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => handleRejectBooking(selectedBookingModal.id)}
+                      style={{
+                        padding: '8px 14px',
+                        borderRadius: '8px',
+                        backgroundColor: '#FEF2F2',
+                        color: '#DC2626',
+                        border: '1px solid #FECACA',
+                        fontWeight: 700,
+                        fontSize: '12px',
+                        cursor: 'pointer',
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: '6px'
+                      }}
+                      title="Tolak pemesanan belum bayar dan buka kembali kursinya"
+                    >
+                      <X size={14} />
+                      <span>Tolak Pemesanan</span>
+                    </button>
+                  </>
+                )}
+
+                {selectedBookingModal.status !== 'cancelled' && (
+                  <button
+                    type="button"
+                    onClick={handleOpenAdminSwitch}
+                    style={{
+                      padding: '8px 14px',
+                      borderRadius: '8px',
+                      backgroundColor: '#FFFDF5',
+                      color: '#92400E',
+                      border: '1px solid #FDE68A',
+                      fontWeight: 700,
+                      fontSize: '12px',
+                      cursor: 'pointer',
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: '6px'
+                    }}
+                    title="Pindahkan kursi atau swap antar pemain"
+                  >
+                    <ArrowRightLeft size={14} />
+                    <span>Switch / Swap Kursi</span>
+                  </button>
+                )}
+              </div>
+
               <button
                 type="button"
                 onClick={() => setSelectedBookingModal(null)}
-                className="adm-btn-primary"
+                className="adm-btn-secondary"
               >
                 Tutup Detail
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* =========================================================================
+          ADMIN SWITCH SEAT / SWAP DIALOG
+         ========================================================================= */}
+      {adminSwitchModalOpen && selectedBookingModal && (
+        <div className="adm-modal-overlay">
+          <div className="adm-modal-container" style={{ maxWidth: '540px' }}>
+            <div className="adm-modal-header">
+              <div>
+                <span style={{ fontSize: '10px', fontWeight: 800, color: '#004F27', textTransform: 'uppercase', letterSpacing: '0.6px' }}>
+                  KONTROL SENTRAL ADMIN
+                </span>
+                <h3 style={{ margin: '4px 0 0 0', fontSize: '16px', fontWeight: 800, color: '#111E18' }}>
+                  Kelola / Switch Seat - {selectedBookingModal.playerName}
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setAdminSwitchModalOpen(false)}
+                style={{ background: 'none', border: 'none', cursor: 'pointer', padding: '4px', color: '#5A675E' }}
+              >
+                <X size={20} />
+              </button>
+            </div>
+
+            <div className="adm-modal-body" style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+              {/* Mode Switcher */}
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px' }}>
+                <button
+                  type="button"
+                  onClick={() => setAdminSwitchMode('empty')}
+                  style={{
+                    padding: '8px 12px',
+                    borderRadius: '8px',
+                    border: adminSwitchMode === 'empty' ? '2px solid #004F27' : '1px solid #D7E6DB',
+                    backgroundColor: adminSwitchMode === 'empty' ? '#EBF6EE' : '#FFFFFF',
+                    color: adminSwitchMode === 'empty' ? '#004F27' : '#5A675E',
+                    fontWeight: 700,
+                    fontSize: '12px',
+                    cursor: 'pointer'
+                  }}
+                >
+                  Pindah ke Kursi Kosong
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setAdminSwitchMode('swap')}
+                  style={{
+                    padding: '8px 12px',
+                    borderRadius: '8px',
+                    border: adminSwitchMode === 'swap' ? '2px solid #004F27' : '1px solid #D7E6DB',
+                    backgroundColor: adminSwitchMode === 'swap' ? '#EBF6EE' : '#FFFFFF',
+                    color: adminSwitchMode === 'swap' ? '#004F27' : '#5A675E',
+                    fontWeight: 700,
+                    fontSize: '12px',
+                    cursor: 'pointer'
+                  }}
+                >
+                  Tukar Kursi Antar Pemain (Swap)
+                </button>
+              </div>
+
+              {adminSwitchMode === 'empty' ? (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                  <div>
+                    <label style={{ fontSize: '12px', fontWeight: 700, color: '#111E18', display: 'block', marginBottom: '4px' }}>
+                      Pilih Meja Tujuan:
+                    </label>
+                    <select
+                      value={adminTargetTableId}
+                      onChange={(e) => setAdminTargetTableId(Number(e.target.value))}
+                      className="adm-select"
+                      style={{ width: '100%' }}
+                    >
+                      {Array.from({ length: 28 }, (_, i) => i + 1).map(num => (
+                        <option key={num} value={num}>Meja {String(num).padStart(2, '0')}</option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label style={{ fontSize: '12px', fontWeight: 700, color: '#111E18', display: 'block', marginBottom: '4px' }}>
+                      Pilih Posisi Kursi Mata Angin:
+                    </label>
+                    <select
+                      value={adminTargetSeat}
+                      onChange={(e) => setAdminTargetSeat(e.target.value)}
+                      className="adm-select"
+                      style={{ width: '100%' }}
+                    >
+                      <option value="ton">東 Timur (Ton)</option>
+                      <option value="nan">南 Selatan (Nan)</option>
+                      <option value="sha">西 Barat (Sha)</option>
+                      <option value="pei">北 Utara (Pei)</option>
+                    </select>
+                  </div>
+                </div>
+              ) : (
+                <div>
+                  <label style={{ fontSize: '12px', fontWeight: 700, color: '#111E18', display: 'block', marginBottom: '4px' }}>
+                    Pilih Pemain Lain untuk Ditukar Posisi Kursinya:
+                  </label>
+                  <select
+                    value={adminSwapTargetBookingId}
+                    onChange={(e) => setAdminSwapTargetBookingId(e.target.value)}
+                    className="adm-select"
+                    style={{ width: '100%' }}
+                  >
+                    <option value="">-- Pilih Pemain Lawan --</option>
+                    {bookings
+                      .filter(b => b.id !== selectedBookingModal.id && b.status !== 'cancelled')
+                      .map(b => (
+                        <option key={b.id} value={b.id}>
+                          {b.playerName} ({b.tableNumber} - {b.seatName})
+                        </option>
+                      ))}
+                  </select>
+                </div>
+              )}
+            </div>
+
+            <div className="adm-modal-footer" style={{ display: 'flex', justifyContent: 'space-between' }}>
+              <button
+                type="button"
+                onClick={() => setAdminSwitchModalOpen(false)}
+                className="adm-btn-secondary"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                disabled={adminSwitching || (adminSwitchMode === 'swap' && !adminSwapTargetBookingId)}
+                onClick={handleExecuteAdminSwitch}
+                className="adm-btn-primary"
+              >
+                {adminSwitching ? 'Menyimpan...' : 'Terapkan Pergantian Kursi'}
               </button>
             </div>
           </div>

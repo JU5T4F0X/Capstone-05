@@ -24,7 +24,7 @@ class MejaController extends Controller
             'venue_id' => 'nullable',
             'tanggal_main' => 'nullable|date',
             'waktu_mulai' => 'nullable|date_format:H:i',
-            'durasi_jam' => 'nullable|integer|in:1,2,3,4,6',
+            'durasi_jam' => 'nullable|integer|min:1|max:24',
             'status' => 'nullable|string',
         ]);
 
@@ -73,27 +73,33 @@ class MejaController extends Controller
             }
         }
 
-        // Hitung meja yang sedang terisi sebagian (1-3 pemain)
+        // Hitung okupansi per meja dan meja yang sedang terisi sebagian (1-3 pemain)
+        $tableOccupancy = [];
         $partiallyFilledTables = [];
         foreach ($mejas as $m) {
             $occCount = count(array_unique($terisi[$m->id] ?? []));
+            $tableOccupancy[$m->id] = $occCount;
             if ($occCount > 0 && $occCount < ($m->kapasitas ?: 4)) {
                 $partiallyFilledTables[] = $m->id;
             }
         }
-        $hasPartiallyFilled = count($partiallyFilledTables) > 0;
+        $partialCount = count($partiallyFilledTables);
 
-        // Cari meja kosong pertama untuk rekomendasi jika semua meja kosong
+        // Cari meja kosong pertama & pemetaan meja sebelumnya
         $firstEmptyTableId = null;
+        $prevTableId = null;
+        $prevTableMap = [];
         foreach ($mejas as $m) {
-            $occCount = count(array_unique($terisi[$m->id] ?? []));
-            if ($occCount === 0) {
+            $prevTableMap[$m->id] = $prevTableId;
+            $prevTableId = $m->id;
+
+            $occCount = $tableOccupancy[$m->id];
+            if ($occCount === 0 && $firstEmptyTableId === null) {
                 $firstEmptyTableId = $m->id;
-                break;
             }
         }
 
-        $formatted = $mejas->map(function ($m) use ($terisi, $seatDetails, $hasPartiallyFilled, $partiallyFilledTables, $firstEmptyTableId) {
+        $formatted = $mejas->map(function ($m) use ($terisi, $seatDetails, $tableOccupancy, $partialCount, $firstEmptyTableId, $prevTableMap) {
             $occupied = array_values(array_unique($terisi[$m->id] ?? []));
             $occCount = count($occupied);
             $kapasitas = (int) ($m->kapasitas ?: 4);
@@ -105,20 +111,35 @@ class MejaController extends Controller
 
             // Logika Penguncian Meja Berdasarkan Regulasi MahjongYuks:
             // 1. Meja penuh (4/4) dikunci karena kuota habis.
-            // 2. Jika ada meja yang terisi sebagian (1-3 pemain), semua meja kosong (0 pemain) DIKUNCI.
-            // 3. Jika belum ada meja terisi sebagian, hanya meja kosong PERTAMA yang dibuka; meja kosong selanjutnya DIKUNCI.
+            // 2. Meja terisi sebagian (1-3 pemain) SELALU TERBUKA untuk pemain baru bergabung.
+            // 3. Meja kosong:
+            //    - Meja kosong selain meja kosong pertama: selalu dikunci.
+            //    - Meja kosong pertama:
+            //      * Jika ini meja paling awal: terbuka.
+            //      * Jika ada meja sebelumnya: boleh dibuka HANYA jika meja sebelumnya sudah terisi setidaknya 2–3 pemain.
+            //      * Kondisi tambahan: tidak boleh ada lebih dari 1 meja yang belum penuh saat membuka meja baru.
             $isLocked = false;
             $lockReason = null;
 
             if ($isFull) {
                 $isLocked = true;
                 $lockReason = 'Meja telah penuh (4/4 pemain). Silakan pilih meja lain.';
-            } elseif ($isEmpty && $hasPartiallyFilled) {
-                $isLocked = true;
-                $lockReason = 'Terkunci: Regulasi MahjongYuks mewajibkan memenuhi meja yang sedang terisi terlebih dahulu agar sesi permainan dapat segera dimulai (minimal 4 pemain).';
-            } elseif ($isEmpty && $firstEmptyTableId && $m->id !== $firstEmptyTableId) {
-                $isLocked = true;
-                $lockReason = 'Terkunci: Silakan pilih meja nomor awal yang tersedia terlebih dahulu.';
+            } elseif ($isEmpty) {
+                if ($firstEmptyTableId && $m->id !== $firstEmptyTableId) {
+                    $isLocked = true;
+                    $lockReason = 'Terkunci: Silakan pilih meja nomor awal yang tersedia terlebih dahulu.';
+                } else {
+                    $prevId = $prevTableMap[$m->id] ?? null;
+                    $prevOcc = $prevId ? ($tableOccupancy[$prevId] ?? 0) : null;
+
+                    if ($prevId !== null && $prevOcc < 2) {
+                        $isLocked = true;
+                        $lockReason = 'Terkunci: Meja sebelumnya harus terisi minimal 2–3 pemain terlebih dahulu sebelum meja ini dapat dibuka.';
+                    } elseif ($partialCount > 1) {
+                        $isLocked = true;
+                        $lockReason = 'Terkunci: Regulasi MahjongYuks tidak mengizinkan lebih dari 1 meja yang belum penuh saat membuka meja baru.';
+                    }
+                }
             }
 
             // Tentukan status tampilan
@@ -156,7 +177,7 @@ class MejaController extends Controller
             'message' => 'Data meja berhasil diambil',
             'data' => $formatted,
             'meta' => [
-                'has_partially_filled' => $hasPartiallyFilled,
+                'has_partially_filled' => $partialCount > 0,
                 'partially_filled_table_ids' => $partiallyFilledTables,
             ],
         ]);

@@ -2,6 +2,7 @@
 
 namespace Tests\Feature;
 
+use App\Models\Meja;
 use App\Models\Pembayaran;
 use App\Models\Pemesanan;
 use App\Models\Player;
@@ -111,10 +112,12 @@ class FinancialReportFeatureTest extends TestCase
     {
         $player = Player::firstOrCreate(['user_id' => $this->playerUser->id], ['tanggal_daftar' => now(), 'status' => 'aktif']);
 
+        $meja = Meja::first();
+
         // Buat 2 pemesanan berstatus paid untuk pemain ini
         $pem1 = Pemesanan::create([
             'player_id' => $player->id,
-            'meja_id' => 1,
+            'meja_id' => $meja->id,
             'tanggal_pemesanan' => now()->subDays(2)->toDateString(),
             'tanggal_main' => now()->subDays(2)->toDateString(),
             'waktu_mulai' => '13:00:00',
@@ -135,7 +138,7 @@ class FinancialReportFeatureTest extends TestCase
 
         $pem2 = Pemesanan::create([
             'player_id' => $player->id,
-            'meja_id' => 1,
+            'meja_id' => $meja->id,
             'tanggal_pemesanan' => now()->toDateString(),
             'tanggal_main' => now()->toDateString(),
             'waktu_mulai' => '15:00:00',

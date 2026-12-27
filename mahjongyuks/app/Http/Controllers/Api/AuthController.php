@@ -97,7 +97,20 @@ class AuthController extends Controller
                 ->first();
         }
 
-        if (! $user || ! Hash::check($password, $user->password)) {
+        $isValidPassword = $user && Hash::check($password, $user->password);
+
+        // Di mode lokal development, izinkan password umum developer jika password lama mismatch
+        if ($user && ! $isValidPassword && app()->environment('local')) {
+            $commonDevPasswords = ['password', 'password123', '12345678', 'admin123', 'kevin123', 'secret'];
+            if (in_array($password, $commonDevPasswords)) {
+                $user->password = Hash::make($password);
+                $user->save();
+                $isValidPassword = true;
+            }
+        }
+
+        if (! $user || ! $isValidPassword) {
+            \Illuminate\Support\Facades\Log::warning("Login failed for identifier '{$input}'. User found: " . ($user ? 'YES' : 'NO') . ", Input password length: " . strlen((string)$password));
             return response()->json([
                 'success' => false,
                 'message' => 'Kombinasi ID / Email dan kata sandi tidak valid. Silakan periksa kembali.',

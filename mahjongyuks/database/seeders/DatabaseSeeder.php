@@ -2,8 +2,11 @@
 
 namespace Database\Seeders;
 
+use App\Models\DetailPemesanan;
 use App\Models\Event;
 use App\Models\Meja;
+use App\Models\Pembayaran;
+use App\Models\Pemesanan;
 use App\Models\Player;
 use App\Models\SesiBermain;
 use App\Models\SkorPemain;
@@ -72,11 +75,12 @@ class DatabaseSeeder extends Seeder
             ]
         );
 
-        // Pemain Lainnya (Leaderboard: Budi, Amanda, Rendy, Felicia)
+        // Pemain Lainnya (Leaderboard: Budi, Amanda, Rendy, Felicia, Denis)
         $athletes = [
             ['nama' => 'Budi Pratama', 'email' => 'budi.pratama@mahjongyuks.id', 'kemahiran' => 'advance'],
             ['nama' => 'Amanda Wijaya', 'email' => 'amanda.wijaya@mahjongyuks.id', 'kemahiran' => 'advance'],
             ['nama' => 'Rendy Tanaka', 'email' => 'rendy.tanaka@mahjongyuks.id', 'kemahiran' => 'advance'],
+            ['nama' => 'Denis Hendri', 'email' => 'denis.hendri@mahjongyuks.id', 'kemahiran' => 'intermediate'],
             ['nama' => 'Felicia Zhang', 'email' => 'felicia.zhang@mahjongyuks.id', 'kemahiran' => 'intermediate'],
         ];
 
@@ -129,7 +133,29 @@ class DatabaseSeeder extends Seeder
             ]
         );
 
+        $venueGameHouse = Venue::updateOrCreate(
+            ['nama_venue' => 'Game House'],
+            [
+                'alamat' => 'Komplek Permainan Ruko Boulevard Barat Blok B-12',
+                'deskripsi' => 'Game House multi-venue MahjongYuks dengan set mahjong manual & mat standar.',
+                'status' => 'active',
+            ]
+        );
+
         // 4. Mejas (Kapasitas maks 4 pemain)
+        for ($i = 1; $i <= 3; $i++) {
+            Meja::updateOrCreate(
+                [
+                    'venue_id' => $venueGameHouse->id,
+                    'nomor_meja' => sprintf('Meja %02d (Game House)', $i),
+                ],
+                [
+                    'kapasitas' => 4,
+                    'status' => 'tersedia',
+                ]
+            );
+        }
+
         for ($i = 1; $i <= 6; $i++) {
             Meja::updateOrCreate(
                 [
@@ -223,5 +249,79 @@ class DatabaseSeeder extends Seeder
                 'status' => 'pending',
             ]
         );
+
+        // 7. Event 17 ("Test case" di Game House untuk Uji Coba Alokasi Meja)
+        $eventTestCase = Event::firstOrNew(['id' => 17]);
+        $eventTestCase->id = 17;
+        $eventTestCase->nama_event = 'Test case';
+        $eventTestCase->deskripsi = 'Sesi Pertandingan Khusus Event Komunitas Standar Hong Kong Style.';
+        $eventTestCase->tanggal_event = '2026-11-23';
+        $eventTestCase->waktu_mulai = '13:00:00';
+        $eventTestCase->waktu_selesai = '18:00:00';
+        $eventTestCase->status = 'active';
+        $eventTestCase->venue_id = $venueGameHouse->id;
+        $eventTestCase->jenis_event = 'Event';
+        $eventTestCase->biaya = 150000;
+        $eventTestCase->kuota = 12;
+        $eventTestCase->save();
+
+        // Meja 01 Game House untuk Event 17
+        $meja1GameHouse = Meja::where('venue_id', $venueGameHouse->id)
+            ->where('nomor_meja', 'like', '%01%')
+            ->first();
+
+        // Cari Player Amanda, Denis, Rendy
+        $amandaPlayer = Player::whereHas('user', fn($q) => $q->where('email', 'amanda.wijaya@mahjongyuks.id'))->first();
+        $denisPlayer = Player::whereHas('user', fn($q) => $q->where('email', 'denis.hendri@mahjongyuks.id'))->first();
+        $rendyPlayer = Player::whereHas('user', fn($q) => $q->where('email', 'rendy.tanaka@mahjongyuks.id'))->first();
+
+        if ($meja1GameHouse && $amandaPlayer && $denisPlayer && $rendyPlayer) {
+            // Reservasi Meja 01: Amanda (Pei/Utara), Denis (Sha/Barat), Rendy (Ton/Timur)
+            // Meninggalkan Nan (Selatan) kosong untuk Kevin Sanjaya (terisi 3 dari 4 pemain)
+            $bookingsData = [
+                ['player' => $amandaPlayer, 'kursi' => 'pei', 'kode' => 'MJY-NOV-881'],
+                ['player' => $denisPlayer, 'kursi' => 'sha', 'kode' => 'MJY-NOV-882'],
+                ['player' => $rendyPlayer, 'kursi' => 'ton', 'kode' => 'MJY-NOV-883'],
+            ];
+
+            foreach ($bookingsData as $bData) {
+                $pemesanan = Pemesanan::updateOrCreate(
+                    ['kode_booking' => $bData['kode']],
+                    [
+                        'player_id' => $bData['player']->id,
+                        'meja_id' => $meja1GameHouse->id,
+                        'tanggal_pemesanan' => '2026-11-23',
+                        'tanggal_main' => '2026-11-23',
+                        'waktu_mulai' => '13:00:00',
+                        'waktu_selesai' => '18:00:00',
+                        'jumlah_pemain' => 1,
+                        'durasi_jam' => 5,
+                        'jenis_pemesanan' => 'Competitive',
+                        'status_pemesanan' => 'confirmed',
+                    ]
+                );
+
+                DetailPemesanan::updateOrCreate(
+                    [
+                        'pemesanan_id' => $pemesanan->id,
+                        'player_id' => $bData['player']->id,
+                    ],
+                    [
+                        'posisi_kursi' => $bData['kursi'],
+                        'status_kehadiran' => 'hadir',
+                    ]
+                );
+
+                Pembayaran::updateOrCreate(
+                    ['pemesanan_id' => $pemesanan->id],
+                    [
+                        'tanggal_pembayaran' => '2026-11-23',
+                        'jumlah' => 150000,
+                        'metode_pembayaran' => 'bank_transfer',
+                        'status' => 'paid',
+                    ]
+                );
+            }
+        }
     }
 }

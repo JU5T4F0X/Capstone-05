@@ -27,6 +27,9 @@ import {
   CalendarX2,
   Flame,
   Sparkles,
+  ArrowRightLeft,
+  ChevronRight,
+  Info,
 } from 'lucide-react';
 import { useAuth } from '@/context/AuthContext';
 import ApiClient, { ApiMyEventRegistration } from '@/lib/api';
@@ -155,6 +158,24 @@ function PemesananContent() {
   const [isProcessing, setIsProcessing] = useState(false);
   const [showSuccessTicket, setShowSuccessTicket] = useState(false);
   const [confirmedData, setConfirmedData] = useState<any>(null);
+
+  // State Switch Seat Pemain (Pindah ke Kursi Kosong dengan Regulasi Penuh)
+  const [switchSeatModalOpen, setSwitchSeatModalOpen] = useState(false);
+  const [activeBookingForSwitch, setActiveBookingForSwitch] = useState<any>(null);
+  const [targetTableForSwitch, setTargetTableForSwitch] = useState<number | null>(null);
+  const [targetSeatForSwitch, setTargetSeatForSwitch] = useState<WindPosition | null>(null);
+  const [isSwitchingSeat, setIsSwitchingSeat] = useState(false);
+
+  // State Dialog Simulasi & Gateway Midtrans untuk pelunasan booking pending
+  const [pendingPaymentModalOpen, setPendingPaymentModalOpen] = useState(false);
+  const [activePendingPaymentBooking, setActivePendingPaymentBooking] = useState<{
+    booking: any;
+    numericId: number;
+    orderId: string;
+    snapToken: string;
+    amount: number;
+  } | null>(null);
+  const [isSimulatingInstant, setIsSimulatingInstant] = useState(false);
 
   // Timer countdown 15 menit
   const [timeLeft, setTimeLeft] = useState(887); // ~14:47
@@ -374,20 +395,36 @@ function PemesananContent() {
     setSelectedSeat(firstAvail || null);
   }, [selectedTableId, tables, selectedSeat, userActiveBooking]);
 
-  // Load saved bookings dari localStorage
+  // Load saved bookings dari localStorage (terisolasi per akun user)
   useEffect(() => {
+    // Bersihkan key global lama yang mencampuradukkan riwayat semua pemain
     try {
-      const stored = localStorage.getItem('mahjongyuks_bookings');
-      if (stored) {
-        setLocalBookings(JSON.parse(stored));
-      }
-    } catch {
-      // fallback
-    }
-  }, []);
+      localStorage.removeItem('mahjongyuks_bookings');
+    } catch {}
 
-  // Fetch riwayat event & pemesanan meja dari API
+    if (!user?.id) {
+      setLocalBookings([]);
+      return;
+    }
+    try {
+      const userKey = `mahjongyuks_bookings_user_${user.id}`;
+      const stored = localStorage.getItem(userKey);
+      if (stored) {
+        const parsed = JSON.parse(stored);
+        if (Array.isArray(parsed)) {
+          setLocalBookings(parsed);
+          return;
+        }
+      }
+      setLocalBookings([]);
+    } catch {
+      setLocalBookings([]);
+    }
+  }, [user?.id]);
+
+  // Fetch riwayat event & pemesanan meja dari API khusus user yang sedang aktif
   const fetchBookings = async () => {
+    if (!user) return;
     setLoadingRiwayat(true);
     try {
       const [resEvent, resBookings] = await Promise.allSettled([
@@ -404,57 +441,57 @@ function PemesananContent() {
           ? resBookings.value.data
           : (resBookings.value.data as any).data || [];
 
-        if (Array.isArray(rawList) && rawList.length > 0) {
-          const apiBookings = rawList.map((p: any) => {
-            const detail = p.detail_pemesanans?.[0] || p.detailPemesanans?.[0] || {};
-            const kursi = (detail.kursi || 'ton') as WindPosition;
-            const windInfo = WIND_DETAILS[kursi] || WIND_DETAILS['ton'];
-            const durasi = p.durasi_jam || 3;
-            const total = p.pembayaran?.total_bayar || (p.jenis_pemesanan === 'Competitive' ? 125000 : 95000);
+        const apiBookings = (Array.isArray(rawList) ? rawList : []).map((p: any) => {
+          const detail = p.detail_pemesanans?.[0] || p.detailPemesanans?.[0] || {};
+          const kursi = (detail.posisi_kursi || detail.kursi || 'ton') as WindPosition;
+          const windInfo = WIND_DETAILS[kursi] || WIND_DETAILS['ton'];
+          const durasi = p.durasi_jam || 2;
+          const total = p.pembayaran?.jumlah || (p.jenis_pemesanan === 'Competitive' ? 125000 : 95000);
+          const cleanDate = p.tanggal_main ? String(p.tanggal_main).split('T')[0] : '';
 
-            return {
-              id: p.kode_booking || `MJY-BOK-${String(p.id).padStart(5, '0')}`,
-              type: 'meja' as const,
-              title: p.jenis_pemesanan === 'Competitive'
-                ? 'Sesi Pertandingan Kompetitif Hong Kong Style'
-                : 'Sesi Sparing Casual Hong Kong Style',
-              venue: p.meja?.venue?.nama_venue || 'Alicia Bakery Sedayu City (Game House MahjongYuks)',
-              address: p.meja?.venue?.alamat || 'Sedayu City Kelapa Gading SCBRC Blok C No. 18, Jakarta Utara',
-              table: `${p.meja?.nomor_meja || 'Meja 01'} (Meja Otomatis Empat Sisi)`,
-              seatKanji: windInfo.kanji,
-              seatName: windInfo.name,
-              seatPosition: kursi,
-              dateTime: `${p.tanggal_main} • ${p.waktu_mulai ? p.waktu_mulai.slice(0, 5) : '14:00'} WIB (${durasi} Jam)`,
-              duration: durasi,
-              price: `Rp ${Number(total).toLocaleString('id-ID')}`,
-              mode: p.jenis_pemesanan || 'Competitive',
-              playerName: p.player?.user?.nama || 'Kevin Sanjaya',
-              playerEmail: p.player?.user?.email || 'kevin@example.com',
-              playerPhone: p.player?.user?.no_telepon || '08123456789',
-              tingkatKemahiran: 'Intermediate',
-              status: p.status_pemesanan || 'confirmed',
-              statusLabel: p.status_pemesanan === 'confirmed' ? 'Terkonfirmasi & Lunas' : 'Menunggu',
-              createdAt: p.created_at || p.tanggal_pemesanan,
-            };
-          });
+          return {
+            id: p.kode_booking || `MJY-BOK-${String(p.id).padStart(5, '0')}`,
+            pemesananId: p.id,
+            userId: p.player?.user_id || p.player?.user?.id || null,
+            playerId: p.player_id,
+            type: 'meja' as const,
+            title: p.jenis_pemesanan === 'Competitive'
+              ? 'Sesi Pertandingan Kompetitif Hong Kong Style'
+              : 'Sesi Sparing Casual Hong Kong Style',
+            venue: p.meja?.venue?.nama_venue || 'Alicia Bakery Sedayu City (Game House MahjongYuks)',
+            address: p.meja?.venue?.alamat || 'Sedayu City Kelapa Gading SCBRC Blok C No. 18, Jakarta Utara',
+            table: `${p.meja?.nomor_meja || 'Meja 01'} (Meja Otomatis Empat Sisi)`,
+            seatKanji: windInfo.kanji,
+            seatName: windInfo.name,
+            seatPosition: kursi,
+            dateTime: `${cleanDate} • ${p.waktu_mulai ? p.waktu_mulai.slice(0, 5) : '14:00'} WIB (${durasi} Jam)`,
+            duration: durasi,
+            price: `Rp ${Number(total).toLocaleString('id-ID')}`,
+            mode: p.jenis_pemesanan || 'Competitive',
+            playerName: p.player?.user?.nama || 'Pemain',
+            playerEmail: p.player?.user?.email || '',
+            playerPhone: p.player?.user?.no_telepon || '',
+            tingkatKemahiran: p.player?.tingkat_kemahiran || 'Intermediate',
+            status: p.status_pemesanan || 'confirmed',
+            statusLabel: p.status_pemesanan === 'confirmed' ? 'Terkonfirmasi & Lunas' : (p.status_pemesanan === 'pending' ? 'Menunggu Pembayaran' : 'Dibatalkan'),
+            createdAt: p.created_at || p.tanggal_pemesanan,
+          };
+        });
 
-          setLocalBookings((prev) => {
-            const map = new Map<string, any>();
-            apiBookings.forEach((ab: any) => map.set(String(ab.id), ab));
-            prev.forEach((lb: any) => {
-              const k = String(lb.id);
-              if (map.has(k)) {
-                map.set(k, { ...map.get(k), ...lb });
-              } else {
-                map.set(k, lb);
-              }
-            });
-            const merged = Array.from(map.values());
-            try {
-              localStorage.setItem('mahjongyuks_bookings', JSON.stringify(merged));
-            } catch {}
-            return merged;
-          });
+        // Filter ketat: Hanya pemesanan milik user aktif yang ditampilkan
+        const myOnlyBookings = apiBookings.filter((b: any) => {
+          if (!user?.id) return false;
+          if (b.userId && b.userId === user.id) return true;
+          if (user.email && b.playerEmail && b.playerEmail.toLowerCase() === user.email.toLowerCase()) return true;
+          return false;
+        });
+
+        // Set state dan simpan terisolasi per akun user
+        setLocalBookings(myOnlyBookings);
+        if (user.id) {
+          try {
+            localStorage.setItem(`mahjongyuks_bookings_user_${user.id}`, JSON.stringify(myOnlyBookings));
+          } catch {}
         }
       }
     } catch {
@@ -465,8 +502,18 @@ function PemesananContent() {
   };
 
   useEffect(() => {
-    fetchBookings();
-  }, []);
+    if (user?.id) {
+      fetchBookings();
+    }
+  }, [user?.id]);
+
+  // Helper simpan booking terisolasi per akun user
+  const saveUserBookings = (list: any[]) => {
+    if (!user?.id) return;
+    try {
+      localStorage.setItem(`mahjongyuks_bookings_user_${user.id}`, JSON.stringify(list));
+    } catch {}
+  };
 
   // Timer countdown tick
   useEffect(() => {
@@ -506,7 +553,7 @@ function PemesananContent() {
       showAlertModal(
         targetTable.lockReason || 'Terkunci: Silakan pilih meja nomor awal yang tersedia terlebih dahulu.',
         'Regulasi Meja MahjongYuks',
-        'Sesuai regulasi MahjongYuks, meja baru baru dapat dibuka setelah meja yang sedang terisi sebagian terisi penuh 4 pemain.'
+        'Sesuai regulasi MahjongYuks, meja baru boleh dibuka jika meja sebelumnya telah terisi minimal 2–3 pemain, dan tidak boleh ada lebih dari 1 meja yang belum penuh.'
       );
       return;
     }
@@ -580,8 +627,10 @@ function PemesananContent() {
 
     setIsProcessing(true);
     try {
-      await muatSnap();
+      // 1. Muat skrip Snap di latar belakang
+      muatSnap().catch(() => {});
 
+      // 2. Buat pesanan & kunci kursi di backend (cepat, ~150ms)
       const pesanan = await buatPesanan({
         meja_id: selectedTableId,
         tanggal_main: selectedDate,
@@ -590,67 +639,334 @@ function PemesananContent() {
         jenis_pemesanan: mode,
         kursi_pilihan: selectedSeat,
         total_biaya: totalPrice,
+        ...(eventIdParam ? { event_id: Number(eventIdParam) } : {}),
       });
 
-      const hasilPopup = await bukaPopupBayar(pesanan.snap_token);
+      const currentTable = tables.find((t) => t.id === selectedTableId);
+      const windInfo = WIND_DETAILS[selectedSeat];
+      const total = pesanan.total_bayar ?? totalPrice;
 
-      // Keputusan akhir selalu dari backend, bukan dari popup
-      const hasil =
-        hasilPopup === 'closed' || hasilPopup === 'error'
-          ? await cekStatus(pesanan.pemesanan_id)
-          : await tungguStatus(pesanan.pemesanan_id);
+      const newBooking = {
+        id: pesanan.kode_booking || `MJY-BOK-${pesanan.pemesanan_id}`,
+        pemesananId: pesanan.pemesanan_id,
+        type: 'meja' as const,
+        title: isScheduledPortal
+          ? `${scheduleTitle} (${portalParam === 'event' ? 'Event' : 'Sesi Terjadwal'})`
+          : (mode === 'Competitive' ? 'Sesi Pertandingan Kompetitif Hong Kong Style' : 'Sesi Sparing Casual Hong Kong Style'),
+        venue: venueParam || 'Alicia Bakery Sedayu City (Game House MahjongYuks)',
+        address: 'Sedayu City Kelapa Gading SCBRC Blok C No. 18, Jakarta Utara',
+        table: `${currentTable?.nomor} (${currentTable?.tipe})`,
+        tableId: selectedTableId,
+        seatKanji: windInfo.kanji,
+        seatName: windInfo.name,
+        seatPosition: selectedSeat,
+        dateTime: `${String(selectedDate).split('T')[0]} • ${isScheduledPortal ? sessionTimeString : `${selectedTime} WIB`} (${durationHours} Jam)`,
+        duration: durationHours,
+        price: `Rp ${total.toLocaleString('id-ID')}`,
+        rawPrice: total,
+        mode,
+        userId: user?.id,
+        playerName: namaLengkap || user?.nama || 'Pemain',
+        playerEmail: email || user?.email || '',
+        playerPhone: noTelp || user?.no_telepon || '',
+        tingkatKemahiran,
+        status: 'pending',
+        statusLabel: 'Menunggu Pembayaran',
+        pilihanBayar: 'bayar_nanti',
+        createdAt: new Date().toISOString(),
+      };
 
-      if (hasil.status === 'paid') {
-        const currentTable = tables.find((t) => t.id === selectedTableId);
-        const windInfo = WIND_DETAILS[selectedSeat];
-        const total = hasil.tiket?.total_bayar ?? pesanan.total_bayar ?? totalPrice;
+      const updated = [newBooking, ...localBookings.filter((b) => b.id !== newBooking.id)];
+      setLocalBookings(updated);
+      saveUserBookings(updated);
 
-        const newBooking = {
-          id: hasil.kode_booking,
-          type: 'meja' as const,
-          title: isScheduledPortal
-            ? `${scheduleTitle} (${portalParam === 'event' ? 'Event' : 'Sesi Terjadwal'})`
-            : (mode === 'Competitive' ? 'Sesi Pertandingan Kompetitif Hong Kong Style' : 'Sesi Sparing Casual Hong Kong Style'),
-          venue: venueParam || 'Alicia Bakery Sedayu City (Game House MahjongYuks)',
-          address: 'Sedayu City Kelapa Gading SCBRC Blok C No. 18, Jakarta Utara',
-          table: `${currentTable?.nomor} (${currentTable?.tipe})`,
-          seatKanji: windInfo.kanji,
-          seatName: windInfo.name,
-          seatPosition: selectedSeat,
-          dateTime: `${selectedDate} \u2022 ${isScheduledPortal ? sessionTimeString : `${selectedTime} WIB`} (${durationHours} Jam)`,
-          duration: durationHours,
-          price: `Rp ${total.toLocaleString('id-ID')}`,
-          mode,
-          playerName: namaLengkap || 'Kevin Sanjaya',
-          playerEmail: email || 'kevin@example.com',
-          playerPhone: noTelp || '08123456789',
-          tingkatKemahiran,
-          status: 'confirmed',
-          statusLabel: 'Terkonfirmasi & Lunas',
-          createdAt: new Date().toISOString(),
-        };
+      // Siapkan data aktif untuk modal simulasi & kontrol Midtrans
+      setActivePendingPaymentBooking({
+        booking: newBooking,
+        numericId: pesanan.pemesanan_id,
+        orderId: `MJY-${pesanan.pemesanan_id}`,
+        snapToken: pesanan.snap_token,
+        amount: total,
+      });
 
-        const updated = [newBooking, ...localBookings];
-        setLocalBookings(updated);
-        try {
-          localStorage.setItem('mahjongyuks_bookings', JSON.stringify(updated));
-        } catch {
-          // abaikan
-        }
+      // 3. Lepas tombol pemrosesan SEGERA agar UI tidak macet/stuck
+      setIsProcessing(false);
 
-        setConfirmedData(newBooking);
-        setShowSuccessTicket(true);
-      } else if (hasil.status === 'pending') {
-        showAlertModal('Pembayaran belum selesai. Klik tombol bayar lagi untuk melanjutkan transaksi Anda.', 'Status Transaksi Pending');
-      } else if (hasil.status === 'expired') {
-        showAlertModal('Batas waktu pembayaran telah habis. Silakan lakukan reservasi ulang.', 'Waktu Pembayaran Habis');
-      } else {
-        showAlertModal('Pembayaran dibatalkan atau belum berhasil diselesaikan. Silakan coba kembali.', 'Pembayaran Belum Berhasil');
+      if (pesanan.snap_token) {
+        bukaPopupBayar(pesanan.snap_token).then(async (hasilPopup) => {
+          if (hasilPopup === 'success') {
+            const hasil = await cekStatus(pesanan.pemesanan_id);
+            if (hasil.status === 'paid') {
+              const confirmedBooking = { ...newBooking, status: 'confirmed', statusLabel: 'Terkonfirmasi & Lunas' };
+              const confirmedList = [confirmedBooking, ...localBookings.filter((b) => b.id !== newBooking.id)];
+              setLocalBookings(confirmedList);
+              saveUserBookings(confirmedList);
+              setConfirmedData(confirmedBooking);
+              setShowSuccessTicket(true);
+            }
+          }
+        });
       }
     } catch (e) {
       showAlertModal(e instanceof Error ? e.message : 'Terjadi kendala saat memproses pembayaran.', 'Gagal Memproses Transaksi');
     } finally {
       setIsProcessing(false);
+    }
+  };
+
+  // Tahap 2B: Eksekusi "Pesan Sekarang, Bayar Nanti" (Kunci kursi, status pending di backend & lokal)
+  const handleBookPayLater = async () => {
+    setIsConfirmSeatOpen(false);
+    if (user?.role === 'admin') {
+      showAlertModal(
+        'Akun Administrator tidak dapat melakukan pemesanan meja permainan. Silakan gunakan akun Pemain untuk reservasi kursi.',
+        'Akses Khusus Pemain'
+      );
+      return;
+    }
+    if (userActiveBooking) {
+      showAlertModal(
+        `Anda sudah terdaftar di ${userActiveBooking.tableName} (${userActiveBooking.seatName}) pada jadwal ini. Anda tidak dapat memesan kursi ganda.`,
+        'Reservasi Sudah Aktif'
+      );
+      return;
+    }
+    if (!selectedTableId || !selectedSeat) {
+      showAlertModal('Silakan pilih salah satu meja dan kursi mata angin yang tersedia terlebih dahulu.', 'Pilihan Kursi Diperlukan');
+      return;
+    }
+    if (!agreed) {
+      showAlertModal('Harap centang persetujuan regulasi dan etika permainan sebelum melanjutkan.', 'Persetujuan Diperlukan');
+      return;
+    }
+    if (isProcessing) return;
+
+    setIsProcessing(true);
+    try {
+      const currentTable = tables.find((t) => t.id === selectedTableId);
+      const windInfo = WIND_DETAILS[selectedSeat];
+
+      const res = await ApiClient.createBooking({
+        meja_id: selectedTableId,
+        tanggal_main: selectedDate,
+        waktu_mulai: selectedTime.slice(0, 5),
+        waktu_selesai: `${parseInt(selectedTime.split(':')[0]) + durationHours}:00`,
+        jumlah_pemain: 1,
+        jenis_pemesanan: mode,
+        durasi_jam: durationHours,
+        kursi_pilihan: selectedSeat,
+        total_biaya: totalPrice,
+        pilihan_bayar: 'bayar_nanti',
+      }).catch(() => null);
+
+      const bookingId = res?.data?.kode_booking || `MJY-BOK-${res?.data?.pemesanan_id || Math.floor(1000 + Math.random() * 9000)}`;
+      const pemesananId = res?.data?.pemesanan_id || null;
+
+      const newBooking = {
+        id: bookingId,
+        pemesananId: pemesananId,
+        type: 'meja' as const,
+        title: isScheduledPortal
+          ? `${scheduleTitle} (${portalParam === 'event' ? 'Event' : 'Sesi Terjadwal'})`
+          : (mode === 'Competitive' ? 'Sesi Pertandingan Kompetitif Hong Kong Style' : 'Sesi Sparing Casual Hong Kong Style'),
+        venue: venueParam || 'Alicia Bakery Sedayu City (Game House MahjongYuks)',
+        address: 'Sedayu City Kelapa Gading SCBRC Blok C No. 18, Jakarta Utara',
+        table: `${currentTable?.nomor} (${currentTable?.tipe})`,
+        tableId: selectedTableId,
+        seatKanji: windInfo.kanji,
+        seatName: windInfo.name,
+        seatPosition: selectedSeat,
+        dateTime: `${String(selectedDate).split('T')[0]} • ${isScheduledPortal ? sessionTimeString : `${selectedTime} WIB`} (${durationHours} Jam)`,
+        duration: durationHours,
+        price: `Rp ${totalPrice.toLocaleString('id-ID')}`,
+        rawPrice: totalPrice,
+        mode,
+        userId: user?.id,
+        playerName: namaLengkap || user?.nama || 'Pemain',
+        playerEmail: email || user?.email || '',
+        playerPhone: noTelp || user?.no_telepon || '',
+        tingkatKemahiran,
+        status: 'pending',
+        statusLabel: 'Menunggu Pembayaran',
+        pilihanBayar: 'bayar_nanti',
+        createdAt: new Date().toISOString(),
+      };
+
+      const updated = [newBooking, ...localBookings.filter((b) => b.id !== newBooking.id)];
+      setLocalBookings(updated);
+      saveUserBookings(updated);
+
+      setConfirmedData(newBooking);
+      setShowSuccessTicket(true);
+    } catch (e) {
+      showAlertModal(e instanceof Error ? e.message : 'Terjadi kendala saat memproses reservasi.', 'Gagal Menyimpan Pemesanan');
+    } finally {
+      setIsProcessing(false);
+    }
+  };
+
+  // Bayar booking yang berstatus pending dari riwayat (Online via Midtrans Snap & Simulasi)
+  const handlePayPendingBooking = async (booking: any) => {
+    if (isProcessing) return;
+
+    const rawId = booking.pemesananId || booking.id;
+    const cleanId = typeof rawId === 'string' && rawId.includes('BOK-')
+      ? parseInt(rawId.split('BOK-')[1].replace(/^0+/, ''), 10)
+      : (typeof rawId === 'string' ? parseInt(rawId.replace(/\D/g, ''), 10) : Number(rawId));
+
+    setIsProcessing(true);
+    try {
+      // 1. Muat skrip Snap Midtrans Sandbox
+      await muatSnap();
+
+      // 2. Minta Snap Token resmi dari backend untuk pemesanan pending ini
+      const resToken = await ApiClient.bayarOnline(cleanId || rawId);
+      if (!resToken.success || !resToken.data?.snap_token) {
+        throw new Error(resToken.message || 'Gagal menyiapkan sesi pembayaran Midtrans.');
+      }
+
+      const snapToken = resToken.data.snap_token;
+      const numericId = resToken.data.pemesanan_id || cleanId;
+      const orderId = resToken.data.order_id;
+      const amount = resToken.data.total_bayar;
+
+      // Simpan data pemesanan aktif untuk kontrol dialog simulasi
+      setActivePendingPaymentBooking({
+        booking,
+        numericId,
+        orderId,
+        snapToken,
+        amount,
+      });
+
+      // 3. Lepas tombol SEGERA agar UI tidak macet/stuck
+      setIsProcessing(false);
+
+      bukaPopupBayar(snapToken).then(async (hasilPopup) => {
+        if (hasilPopup === 'success') {
+          const hasil = await cekStatus(numericId);
+          if (hasil.status === 'paid') {
+            const updated = localBookings.map((b) => {
+              const bId = b.pemesananId || b.id;
+              const matches =
+                bId === booking.id ||
+                bId === rawId ||
+                bId === numericId ||
+                (typeof bId === 'string' && bId.includes(String(numericId)));
+              if (matches) {
+                return {
+                  ...b,
+                  status: 'confirmed',
+                  statusLabel: 'Terkonfirmasi & Lunas',
+                };
+              }
+              return b;
+            });
+            setLocalBookings(updated);
+            saveUserBookings(updated);
+            showAlertModal('Pembayaran berhasil diselesaikan via Midtrans! Meja Anda telah terkonfirmasi lunas.', 'Pembayaran Berhasil');
+          }
+        }
+      });
+    } catch (err: any) {
+      showAlertModal(err?.message || 'Terjadi kendala saat memuat gateway pembayaran Midtrans.', 'Kendala Pembayaran');
+    } finally {
+      setIsProcessing(false);
+    }
+  };
+
+  // Eksekusi simulasi instan (QRIS / VA) langsung dari modal simulasi Midtrans
+  const handleExecuteInstantSimulation = async () => {
+    if (!activePendingPaymentBooking) return;
+    setIsSimulatingInstant(true);
+    try {
+      const res = await ApiClient.simulatePayment(activePendingPaymentBooking.numericId, 'QRIS Instant');
+      if (res.success) {
+        const updated = localBookings.map((b) => {
+          const bId = b.pemesananId || b.id;
+          const matches =
+            bId === activePendingPaymentBooking.booking.id ||
+            bId === activePendingPaymentBooking.numericId ||
+            (typeof bId === 'string' && bId.includes(String(activePendingPaymentBooking.numericId)));
+          if (matches) {
+            return {
+              ...b,
+              status: 'confirmed',
+              statusLabel: 'Terkonfirmasi & Lunas',
+            };
+          }
+          return b;
+        });
+        setLocalBookings(updated);
+        saveUserBookings(updated);
+
+        setPendingPaymentModalOpen(false);
+        showAlertModal('Simulasi pembayaran QRIS berhasil! Status pemesanan kini Terkonfirmasi & Lunas.', 'Pembayaran Berhasil');
+      } else {
+        showAlertModal(res.message || 'Gagal memproses simulasi pembayaran.', 'Kendala Simulasi');
+      }
+    } catch (e: any) {
+      showAlertModal(e?.message || 'Terjadi kendala saat memproses simulasi.', 'Kendala Simulasi');
+    } finally {
+      setIsSimulatingInstant(false);
+    }
+  };
+
+  // Buka dialog ganti kursi pemain (Self-Service)
+  const handleOpenSwitchSeat = (booking: any) => {
+    setActiveBookingForSwitch(booking);
+    setTargetTableForSwitch(booking.tableId || selectedTableId || tables[0]?.id || 1);
+    setTargetSeatForSwitch(null);
+    setSwitchSeatModalOpen(true);
+  };
+
+  // Konfirmasi ganti kursi pemain
+  const handleConfirmSwitchSeat = async () => {
+    if (!activeBookingForSwitch || !targetTableForSwitch || !targetSeatForSwitch) {
+      showAlertModal('Silakan pilih meja dan kursi tujuan yang kosong.', 'Pilihan Kursi Diperlukan');
+      return;
+    }
+
+    setIsSwitchingSeat(true);
+    try {
+      const targetTableObj = tables.find((t) => t.id === targetTableForSwitch);
+      const windInfo = WIND_DETAILS[targetSeatForSwitch];
+
+      // Panggil backend API ganti-kursi jika ada ID pemesanan backend
+      if (activeBookingForSwitch.pemesananId) {
+        await ApiClient.gantiKursi(activeBookingForSwitch.pemesananId, {
+          meja_id: targetTableForSwitch,
+          kursi_baru: targetSeatForSwitch,
+        });
+      }
+
+      // Update state lokal
+      const updated = localBookings.map((b) => {
+        if (b.id === activeBookingForSwitch.id || (activeBookingForSwitch.pemesananId && b.pemesananId === activeBookingForSwitch.pemesananId)) {
+          return {
+            ...b,
+            tableId: targetTableForSwitch,
+            table: `${targetTableObj?.nomor} (${targetTableObj?.tipe})`,
+            seatPosition: targetSeatForSwitch,
+            seatKanji: windInfo.kanji,
+            seatName: windInfo.name,
+          };
+        }
+        return b;
+      });
+
+      setLocalBookings(updated);
+      saveUserBookings(updated);
+
+      setSwitchSeatModalOpen(false);
+      showAlertModal(
+        `Kursi Anda berhasil dipindahkan ke ${targetTableObj?.nomor} - ${windInfo.kanji} ${windInfo.name}!`,
+        'Pindah Kursi Berhasil'
+      );
+    } catch (err: any) {
+      showAlertModal(err?.message || 'Gagal memindahkan kursi sesuai regulasi meja.', 'Regulasi Pemilihan Meja');
+    } finally {
+      setIsSwitchingSeat(false);
     }
   };
 
@@ -685,13 +1001,14 @@ function PemesananContent() {
       seatKanji: windInfo.kanji,
       seatName: windInfo.name,
       seatPosition: selectedSeat,
-      dateTime: `${selectedDate} • ${isScheduledPortal ? sessionTimeString : `${selectedTime} WIB`} (${durationHours} Jam)`,
+      dateTime: `${String(selectedDate).split('T')[0]} • ${isScheduledPortal ? sessionTimeString : `${selectedTime} WIB`} (${durationHours} Jam)`,
       duration: durationHours,
       price: `Rp ${totalPrice.toLocaleString('id-ID')}`,
       mode,
-      playerName: namaLengkap || 'Kevin Sanjaya',
-      playerEmail: email || 'kevin@example.com',
-      playerPhone: noTelp || '08123456789',
+      userId: user?.id,
+      playerName: namaLengkap || user?.nama || 'Pemain',
+      playerEmail: email || user?.email || '',
+      playerPhone: noTelp || user?.no_telepon || '',
       tingkatKemahiran,
       status: 'confirmed',
       statusLabel: 'Terkonfirmasi & Lunas',
@@ -716,14 +1033,10 @@ function PemesananContent() {
       // Backend offline/mock fallback
     }
 
-    // Simpan ke state dan localStorage
+    // Simpan ke state dan localStorage terisolasi
     const updated = [newBooking, ...localBookings];
     setLocalBookings(updated);
-    try {
-      localStorage.setItem('mahjongyuks_bookings', JSON.stringify(updated));
-    } catch {
-      // ignore
-    }
+    saveUserBookings(updated);
 
     setConfirmedData(newBooking);
     setIsProcessing(false);
@@ -739,8 +1052,17 @@ function PemesananContent() {
 
     const list: UnifiedHistoryItem[] = [];
 
-    // 1. Masukkan Reservasi Meja Bermain
+    // 1. Masukkan Reservasi Meja Bermain (Hanya milik user aktif)
     localBookings.forEach((b, idx) => {
+      if (user) {
+        if (b.userId && b.userId !== user.id) return;
+        if (b.playerEmail && user.email && b.playerEmail.toLowerCase() !== user.email.toLowerCase()) return;
+        // Jika tidak memiliki userId maupun playerEmail yang cocok dengan user aktif, jangan tampilkan pemesanan asing/mock
+        if (!b.userId && (!b.playerEmail || b.playerEmail.toLowerCase() !== user.email?.toLowerCase())) {
+          return;
+        }
+      }
+
       let time = 0;
       if (b.createdAt) {
         const t = new Date(b.createdAt).getTime();
@@ -804,13 +1126,28 @@ function PemesananContent() {
     });
 
     return list;
-  }, [localBookings, registrations]);
+  }, [localBookings, registrations, user]);
 
   // Filter berdasarkan pill yang dipilih: 'all' | 'event' | 'meja'
   const filteredHistory = useMemo(() => {
     if (activeFilter === 'all') return unifiedHistory;
     return unifiedHistory.filter((item) => item.kind === activeFilter);
   }, [unifiedHistory, activeFilter]);
+
+  // Pagination Riwayat (10 riwayat per halaman)
+  const [historyPage, setHistoryPage] = useState(1);
+  const HISTORY_PER_PAGE = 10;
+
+  useEffect(() => {
+    setHistoryPage(1);
+  }, [activeFilter]);
+
+  const totalHistoryPages = Math.ceil(filteredHistory.length / HISTORY_PER_PAGE) || 1;
+
+  const paginatedHistory = useMemo(() => {
+    const startIndex = (historyPage - 1) * HISTORY_PER_PAGE;
+    return filteredHistory.slice(startIndex, startIndex + HISTORY_PER_PAGE);
+  }, [filteredHistory, historyPage]);
 
   const selectedTable = tables.find((t) => t.id === selectedTableId);
   const selectedWindInfo = selectedSeat ? WIND_DETAILS[selectedSeat] : WIND_DETAILS['ton'];
@@ -997,7 +1334,8 @@ function PemesananContent() {
                   alignItems: 'center',
                   justifyContent: 'center',
                   flexShrink: 0,
-                  boxShadow: '0 2px 8px rgba(226, 188, 85, 0.3)'
+                  border: '1px solid #C9A440',
+                  boxShadow: '0 1px 3px rgba(0, 0, 0, 0.12)'
                 }}>
                   <Ticket size={24} strokeWidth={2.2} />
                 </div>
@@ -1014,7 +1352,7 @@ function PemesananContent() {
                       borderRadius: '4px',
                       border: '1px solid #2D6A4F'
                     }}>
-                      {portalParam === 'event' ? '🏆 Portal Reservasi Event Resmi' : '📅 Portal Sesi Terjadwal Game House'}
+                      {portalParam === 'event' ? 'Portal Reservasi Event Resmi' : 'Portal Sesi Terjadwal Game House'}
                     </span>
                     <span style={{
                       fontSize: '11px',
@@ -1300,7 +1638,7 @@ function PemesananContent() {
                 }}>
                   <ShieldCheck size={18} color="#D97706" style={{ flexShrink: 0, marginTop: '2px' }} />
                   <div>
-                    <strong>Regulasi Pengisian Meja:</strong> Pemain wajib memenuhi kursi di meja yang sedang terisi sebagian terlebih dahulu agar sesi permainan dapat segera dimulai (minimal 4 pemain per meja). Meja kosong berikutnya otomatis dikunci jika ada meja aktif yang belum penuh.
+                    <strong>Regulasi Pengisian Meja:</strong> Meja diutamakan terisi penuh 4 pemain. Meja berikutnya boleh dibuka jika meja sebelumnya telah terisi minimal 2–3 pemain, dengan syarat tidak boleh ada lebih dari 1 meja yang belum penuh.
                   </div>
                 </div>
 
@@ -1423,7 +1761,7 @@ function PemesananContent() {
                               showAlertModal(
                                 table.lockReason || 'Terkunci: Silakan pilih meja nomor awal yang tersedia terlebih dahulu.',
                                 'Regulasi Meja MahjongYuks',
-                                'Sesuai regulasi MahjongYuks, meja baru baru dapat dibuka setelah meja yang sedang terisi sebagian terisi penuh 4 pemain.'
+                                'Sesuai regulasi MahjongYuks, meja baru boleh dibuka jika meja sebelumnya telah terisi minimal 2–3 pemain, dan tidak boleh ada lebih dari 1 meja yang belum penuh.'
                               );
                             }
                           }}
@@ -2353,7 +2691,7 @@ function PemesananContent() {
           {/* Bookings List (dengan unique key prop) */}
           <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
             {/* Unified History List (Meja & Event Bersatu, Diurutkan Terbaru Paling Atas) */}
-            {filteredHistory.map((item, idx) => {
+            {paginatedHistory.map((item, idx) => {
               if (item.kind === 'meja') {
                 const b = item.data;
                 const uniqueKey = `booking-item-${b.id || 'b'}-${idx}`;
@@ -2421,7 +2759,7 @@ function PemesananContent() {
                         <div style={{ display: 'flex', flexWrap: 'wrap', gap: '14px', fontSize: '12.5px', color: '#5A675E' }}>
                           <span style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
                             <Calendar size={13} color="#004F27" />
-                            {b.dateTime}
+                            {String(b.dateTime).replace(/T\d{2}:\d{2}:\d{2}(\.\d+)?Z?/g, '').trim()}
                           </span>
                           <span style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
                             <MapPin size={13} color="#004F27" />
@@ -2435,29 +2773,116 @@ function PemesananContent() {
                       </div>
                     </div>
 
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '20px' }}>
-                      <div style={{ textAlign: 'right' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '12px', flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+                      <div style={{ textAlign: 'right', marginRight: '6px' }}>
                         <div style={{ fontSize: '11px', color: '#7A897F' }}>Biaya Sewa</div>
                         <div style={{ fontSize: '14px', fontWeight: 800, color: '#004F27', marginTop: '2px' }}>
                           {b.price}
                         </div>
                       </div>
 
-                      <div style={{
-                        display: 'inline-flex',
-                        alignItems: 'center',
-                        gap: '5px',
-                        backgroundColor: '#DCF1E3',
-                        color: '#004F27',
-                        padding: '6px 12px',
-                        borderRadius: '6px',
-                        fontSize: '12px',
-                        fontWeight: 700
-                      }}>
-                        <CheckCircle size={14} color="#16A34A" />
-                        <span>{b.statusLabel || 'Terkonfirmasi'}</span>
-                      </div>
+                      {/* Status Badge */}
+                      {b.status === 'pending' ? (
+                        <div style={{
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: '5px',
+                          backgroundColor: '#FEF3C7',
+                          color: '#B45309',
+                          padding: '6px 12px',
+                          borderRadius: '6px',
+                          fontSize: '12px',
+                          fontWeight: 700
+                        }}>
+                          <Clock size={14} color="#D97706" />
+                          <span>Menunggu Pembayaran</span>
+                        </div>
+                      ) : b.status === 'cancelled' ? (
+                        <div style={{
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: '5px',
+                          backgroundColor: '#FEE2E2',
+                          color: '#DC2626',
+                          padding: '6px 12px',
+                          borderRadius: '6px',
+                          fontSize: '12px',
+                          fontWeight: 700
+                        }}>
+                          <X size={14} color="#DC2626" />
+                          <span>Dibatalkan</span>
+                        </div>
+                      ) : (
+                        <div style={{
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: '5px',
+                          backgroundColor: '#DCF1E3',
+                          color: '#004F27',
+                          padding: '6px 12px',
+                          borderRadius: '6px',
+                          fontSize: '12px',
+                          fontWeight: 700
+                        }}>
+                          <CheckCircle size={14} color="#16A34A" />
+                          <span>Terkonfirmasi &amp; Lunas</span>
+                        </div>
+                      )}
 
+                      {/* Tombol Bayar Sekarang (Jika Pending) */}
+                      {b.status === 'pending' && (
+                        <button
+                          type="button"
+                          disabled={isProcessing}
+                          onClick={() => handlePayPendingBooking(b)}
+                          style={{
+                            padding: '8px 14px',
+                            borderRadius: '8px',
+                            backgroundColor: isProcessing ? '#64748B' : '#183629',
+                            color: '#FAF8F5',
+                            fontSize: '12px',
+                            fontWeight: 700,
+                            border: 'none',
+                            cursor: isProcessing ? 'not-allowed' : 'pointer',
+                            display: 'flex',
+                            alignItems: 'center',
+                            gap: '6px',
+                            boxShadow: '0 2px 6px rgba(24, 54, 41, 0.2)',
+                            opacity: isProcessing ? 0.75 : 1,
+                            transition: 'all 0.2s ease',
+                          }}
+                        >
+                          {isProcessing ? <Loader2 size={14} className="animate-spin" /> : <CreditCard size={14} />}
+                          <span>{isProcessing ? 'Menyiapkan...' : 'Bayar Sekarang'}</span>
+                        </button>
+                      )}
+
+                      {/* Tombol Ganti Kursi (Self-Service Switch Seat) */}
+                      {b.status !== 'cancelled' && (
+                        <button
+                          type="button"
+                          onClick={() => handleOpenSwitchSeat(b)}
+                          style={{
+                            padding: '8px 12px',
+                            borderRadius: '8px',
+                            border: '1px solid #C29B38',
+                            color: '#92400E',
+                            fontSize: '12px',
+                            fontWeight: 700,
+                            backgroundColor: '#FFFDF5',
+                            cursor: 'pointer',
+                            display: 'flex',
+                            alignItems: 'center',
+                            gap: '6px'
+                          }}
+                          title="Pindah ke kursi kosong lainnya"
+                        >
+                          <ArrowRightLeft size={14} />
+                          <span>Ganti Kursi</span>
+                        </button>
+                      )}
+
+                      {/* Tombol E-Tiket */}
                       <button
                         type="button"
                         onClick={() => {
@@ -2594,6 +3019,116 @@ function PemesananContent() {
 
               return null;
             })}
+
+            {/* Pagination Controls (Pemisah setiap 10 riwayat pemesanan) */}
+            {totalHistoryPages > 1 && (
+              <div style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                flexWrap: 'wrap',
+                gap: '12px',
+                marginTop: '12px',
+                padding: '16px 20px',
+                backgroundColor: '#FFFFFF',
+                borderRadius: '12px',
+                border: '1px solid #E4E0D8',
+                boxShadow: '0 2px 6px rgba(0,0,0,0.02)'
+              }}>
+                <div style={{ fontSize: '13px', color: '#5A675E', fontWeight: 500 }}>
+                  Menampilkan{' '}
+                  <span style={{ fontWeight: 700, color: '#183629' }}>
+                    {(historyPage - 1) * HISTORY_PER_PAGE + 1}
+                  </span>{' '}
+                  -{' '}
+                  <span style={{ fontWeight: 700, color: '#183629' }}>
+                    {Math.min(historyPage * HISTORY_PER_PAGE, filteredHistory.length)}
+                  </span>{' '}
+                  dari{' '}
+                  <span style={{ fontWeight: 700, color: '#183629' }}>
+                    {filteredHistory.length}
+                  </span>{' '}
+                  riwayat
+                </div>
+
+                <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                  <button
+                    type="button"
+                    disabled={historyPage === 1}
+                    onClick={() => {
+                      setHistoryPage((p) => Math.max(1, p - 1));
+                      window.scrollTo({ top: 300, behavior: 'smooth' });
+                    }}
+                    style={{
+                      padding: '8px 14px',
+                      borderRadius: '8px',
+                      border: '1px solid #CBD5E1',
+                      backgroundColor: historyPage === 1 ? '#F8FAFC' : '#FFFFFF',
+                      color: historyPage === 1 ? '#94A3B8' : '#183629',
+                      fontSize: '12.5px',
+                      fontWeight: 700,
+                      cursor: historyPage === 1 ? 'not-allowed' : 'pointer',
+                      transition: 'all 0.15s ease'
+                    }}
+                  >
+                    &larr; Sebelumnya
+                  </button>
+
+                  {Array.from({ length: totalHistoryPages }, (_, i) => i + 1).map((pageNum) => {
+                    const isActive = pageNum === historyPage;
+                    return (
+                      <button
+                        key={`page-btn-${pageNum}`}
+                        type="button"
+                        onClick={() => {
+                          setHistoryPage(pageNum);
+                          window.scrollTo({ top: 300, behavior: 'smooth' });
+                        }}
+                        style={{
+                          width: '36px',
+                          height: '36px',
+                          borderRadius: '8px',
+                          border: isActive ? '1px solid #183629' : '1px solid #E2E8F0',
+                          backgroundColor: isActive ? '#183629' : '#FFFFFF',
+                          color: isActive ? '#FAF8F5' : '#334155',
+                          fontSize: '13px',
+                          fontWeight: isActive ? 800 : 600,
+                          cursor: 'pointer',
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          transition: 'all 0.15s ease'
+                        }}
+                      >
+                        {pageNum}
+                      </button>
+                    );
+                  })}
+
+                  <button
+                    type="button"
+                    disabled={historyPage === totalHistoryPages}
+                    onClick={() => {
+                      setHistoryPage((p) => Math.min(totalHistoryPages, p + 1));
+                      window.scrollTo({ top: 300, behavior: 'smooth' });
+                    }}
+                    style={{
+                      padding: '8px 14px',
+                      borderRadius: '8px',
+                      border: '1px solid #CBD5E1',
+                      backgroundColor: historyPage === totalHistoryPages ? '#F8FAFC' : '#FFFFFF',
+                      color: historyPage === totalHistoryPages ? '#94A3B8' : '#183629',
+                      fontSize: '12.5px',
+                      fontWeight: 700,
+                      cursor: historyPage === totalHistoryPages ? 'not-allowed' : 'pointer',
+                      transition: 'all 0.15s ease'
+                    }}
+                  >
+                    Berikutnya &rarr;
+                  </button>
+                </div>
+              </div>
+            )}
 
             {/* Empty state if nothing */}
             {filteredHistory.length === 0 && !loadingRiwayat && (
@@ -3191,54 +3726,653 @@ function PemesananContent() {
                 display: 'flex',
                 gap: '8px',
                 alignItems: 'flex-start',
-                marginBottom: '20px'
+                marginBottom: '16px'
               }}>
                 <ShieldCheck size={16} color="#2563EB" style={{ flexShrink: 0, marginTop: '2px' }} />
                 <span>
-                  Setelah menekan <strong>Kunci Kursi &amp; Bayar</strong>, kursi ini akan dikunci dan transaksi siap diselesaikan.
+                  Kursi Anda di meja ini akan dikunci. Silakan tentukan alur pembayaran yang Anda inginkan:
                 </span>
               </div>
 
+              {/* Pilihan Metode Alur Pemesanan (Bayar Langsung vs Bayar Nanti) */}
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '12px', marginBottom: '20px' }}>
+                {/* Opsi 1: Pesan & Bayar Langsung */}
+                <div
+                  onClick={() => !isProcessing && handleProceedPayment()}
+                  style={{
+                    border: '2px solid #183629',
+                    backgroundColor: '#F0FDF4',
+                    borderRadius: '12px',
+                    padding: '14px 16px',
+                    cursor: isProcessing ? 'not-allowed' : 'pointer',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: '12px',
+                    transition: 'all 0.15s ease',
+                    boxShadow: '0 2px 8px rgba(24, 54, 41, 0.08)'
+                  }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+                    <div style={{
+                      width: '38px',
+                      height: '38px',
+                      borderRadius: '8px',
+                      backgroundColor: '#183629',
+                      color: '#FAF8F5',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      flexShrink: 0
+                    }}>
+                      <CreditCard size={18} />
+                    </div>
+                    <div>
+                      <div style={{ fontSize: '13.5px', fontWeight: 800, color: '#183629' }}>
+                        Pesan &amp; Bayar Langsung
+                      </div>
+                      <div style={{ fontSize: '11px', color: '#166534', marginTop: '2px' }}>
+                        Bayar instan via QRIS / Virtual Account bank &bull; Tiket langsung sah &amp; lunas
+                      </div>
+                    </div>
+                  </div>
+                  <ChevronRight size={18} color="#183629" />
+                </div>
+
+                {/* Opsi 2: Pesan Sekarang, Bayar Nanti */}
+                <div
+                  onClick={() => !isProcessing && handleBookPayLater()}
+                  style={{
+                    border: '1.5px solid #E2BC55',
+                    backgroundColor: '#FEFCE8',
+                    borderRadius: '12px',
+                    padding: '14px 16px',
+                    cursor: isProcessing ? 'not-allowed' : 'pointer',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: '12px',
+                    transition: 'all 0.15s ease',
+                    boxShadow: '0 1px 3px rgba(0, 0, 0, 0.08)'
+                  }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+                    <div style={{
+                      width: '38px',
+                      height: '38px',
+                      borderRadius: '8px',
+                      backgroundColor: '#E2BC55',
+                      color: '#183629',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      flexShrink: 0
+                    }}>
+                      <Clock size={18} />
+                    </div>
+                    <div>
+                      <div style={{ fontSize: '13.5px', fontWeight: 800, color: '#92400E' }}>
+                        Pesan Sekarang, Bayar Nanti
+                      </div>
+                      <div style={{ fontSize: '11px', color: '#B45309', marginTop: '2px' }}>
+                        Kunci kursi Anda dulu &bull; Bayar di menu Riwayat atau Bayar Tunai (Cash) di toko
+                      </div>
+                    </div>
+                  </div>
+                  <ChevronRight size={18} color="#B45309" />
+                </div>
+              </div>
+
               {/* Action Buttons */}
-              <div style={{ display: 'flex', gap: '10px', justifyContent: 'flex-end' }}>
+              <div style={{ display: 'flex', gap: '10px', justifyContent: 'flex-end', borderTop: '1px solid #E2E8F0', paddingTop: '16px' }}>
                 <button
                   type="button"
                   onClick={() => setIsConfirmSeatOpen(false)}
                   style={{
                     backgroundColor: '#F1F5F9',
                     color: '#475569',
-                    padding: '11px 18px',
+                    padding: '10px 18px',
                     borderRadius: '8px',
-                    fontSize: '13px',
+                    fontSize: '12.5px',
                     fontWeight: 700,
                     border: '1px solid #CBD5E1',
                     cursor: 'pointer'
                   }}
                 >
-                  Ganti Kursi
+                  Batal / Pilih Kursi Lain
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* =========================================================================
+          MODAL SWITCH SEAT PEMAIN (Pindah ke Kursi Kosong Sesuai Regulasi Meja)
+         ========================================================================= */}
+      {switchSeatModalOpen && activeBookingForSwitch && (
+        <div style={{
+          position: 'fixed',
+          inset: 0,
+          backgroundColor: 'rgba(15, 23, 42, 0.7)',
+          backdropFilter: 'blur(5px)',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          zIndex: 100000,
+          padding: '20px'
+        }}>
+          <div style={{
+            backgroundColor: '#FFFFFF',
+            borderRadius: '16px',
+            maxWidth: '680px',
+            width: '100%',
+            maxHeight: '90vh',
+            display: 'flex',
+            flexDirection: 'column',
+            overflow: 'hidden',
+            boxShadow: '0 25px 50px -12px rgba(0, 0, 0, 0.25)',
+            border: '2px solid #183629',
+            animation: 'fadeIn 0.2s ease-out'
+          }}>
+            {/* Modal Header */}
+            <div style={{
+              backgroundColor: '#183629',
+              color: '#FAF8F5',
+              padding: '16px 20px',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              flexShrink: 0
+            }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                <div style={{
+                  width: '34px',
+                  height: '34px',
+                  borderRadius: '8px',
+                  backgroundColor: 'rgba(255, 255, 255, 0.12)',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center'
+                }}>
+                  <ArrowRightLeft size={18} color="#86EFAC" />
+                </div>
+                <div>
+                  <h3 style={{ margin: 0, fontSize: '15px', fontWeight: 800, color: '#FAF8F5' }}>
+                    Pindah Kursi (Switch Seat)
+                  </h3>
+                  <div style={{ fontSize: '11px', color: '#A3E6B4' }}>
+                    Pilih kursi kosong di meja aktif sesuai regulasi pengisian MahjongYuks
+                  </div>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSwitchSeatModalOpen(false)}
+                style={{
+                  background: 'none',
+                  border: 'none',
+                  color: '#C5D2CB',
+                  cursor: 'pointer',
+                  padding: '4px',
+                  display: 'flex',
+                  alignItems: 'center'
+                }}
+                aria-label="Tutup"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            {/* Modal Body Scrollable */}
+            <div style={{ padding: '20px 24px', overflowY: 'auto', flex: 1 }}>
+              {/* Highlight Kursi Saat Ini */}
+              <div style={{
+                backgroundColor: '#FAF8F5',
+                border: '1.5px solid #D7E6DB',
+                borderRadius: '12px',
+                padding: '14px 16px',
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                marginBottom: '16px',
+                flexWrap: 'wrap',
+                gap: '10px'
+              }}>
+                <div>
+                  <div style={{ fontSize: '11px', fontWeight: 700, color: '#5A675E', textTransform: 'uppercase' }}>
+                    Kursi Anda Saat Ini
+                  </div>
+                  <div style={{ fontSize: '14px', fontWeight: 800, color: '#183629', marginTop: '2px' }}>
+                    {activeBookingForSwitch.table}
+                  </div>
+                </div>
+                <div style={{
+                  backgroundColor: '#183629',
+                  color: '#FFFFFF',
+                  padding: '4px 12px',
+                  borderRadius: '6px',
+                  fontSize: '13px',
+                  fontWeight: 800,
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '6px'
+                }}>
+                  <span>{activeBookingForSwitch.seatKanji}</span>
+                  <span>{activeBookingForSwitch.seatName}</span>
+                </div>
+              </div>
+
+              {/* Banner Regulasi Meja */}
+              <div style={{
+                backgroundColor: '#FFFBEB',
+                border: '1px solid #FDE68A',
+                borderRadius: '10px',
+                padding: '12px 14px',
+                fontSize: '12px',
+                color: '#92400E',
+                lineHeight: 1.5,
+                display: 'flex',
+                gap: '10px',
+                alignItems: 'flex-start',
+                marginBottom: '16px'
+              }}>
+                <Info size={16} color="#D97706" style={{ flexShrink: 0, marginTop: '2px' }} />
+                <span>
+                  <strong>Regulasi Pemilihan Meja:</strong> Meja berikutnya boleh dibuka jika meja sebelumnya telah terisi minimal 2–3 pemain, dan tidak boleh ada lebih dari 1 meja yang belum penuh.
+                </span>
+              </div>
+
+              {/* Daftar Denah Meja & Kursi */}
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+                {tables.map((t) => {
+                  const isCurrentTable = t.id === activeBookingForSwitch.tableId;
+                  const isLocked = t.isLocked && !isCurrentTable;
+
+                  return (
+                    <div
+                      key={`switch-table-${t.id}`}
+                      style={{
+                        border: isCurrentTable ? '2px solid #004F27' : isLocked ? '1px dashed #CBD5E1' : '1px solid #E2E8F0',
+                        borderRadius: '12px',
+                        padding: '14px',
+                        backgroundColor: isLocked ? '#F8FAFC' : '#FFFFFF',
+                        opacity: isLocked ? 0.65 : 1
+                      }}
+                    >
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '10px' }}>
+                        <div>
+                          <span style={{ fontWeight: 800, color: '#183629', fontSize: '14px' }}>{t.nomor}</span>
+                          <span style={{ fontSize: '11px', color: '#64748B', marginLeft: '6px' }}>({t.tipe})</span>
+                        </div>
+                        <div>
+                          {isCurrentTable && (
+                            <span style={{ backgroundColor: '#DCF1E3', color: '#004F27', fontSize: '10.5px', fontWeight: 800, padding: '3px 8px', borderRadius: '4px', marginRight: '6px' }}>
+                              Meja Anda
+                            </span>
+                          )}
+                          {isLocked ? (
+                            <span style={{ backgroundColor: '#F1F5F9', color: '#64748B', fontSize: '10.5px', fontWeight: 700, padding: '3px 8px', borderRadius: '4px', display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+                              <Lock size={11} /> Terkunci Regulasi
+                            </span>
+                          ) : (
+                            <span style={{ backgroundColor: '#ECFDF5', color: '#059669', fontSize: '10.5px', fontWeight: 700, padding: '3px 8px', borderRadius: '4px' }}>
+                              {t.statusLabel}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+
+                      {/* 4 Kursi Meja */}
+                      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: '8px' }}>
+                        {(['ton', 'nan', 'sha', 'pei'] as WindPosition[]).map((pos) => {
+                          const seat = t.seats[pos];
+                          const wind = WIND_DETAILS[pos];
+                          const isOccupiedByMe = isCurrentTable && activeBookingForSwitch.seatPosition === pos;
+                          const isTaken = seat?.status === 'taken' && !isOccupiedByMe;
+                          const isSelectedTarget = targetTableForSwitch === t.id && targetSeatForSwitch === pos;
+
+                          return (
+                            <button
+                              key={`switch-seat-${t.id}-${pos}`}
+                              type="button"
+                              disabled={isLocked || isTaken || isOccupiedByMe}
+                              onClick={() => {
+                                setTargetTableForSwitch(t.id);
+                                setTargetSeatForSwitch(pos);
+                              }}
+                              style={{
+                                padding: '10px 6px',
+                                borderRadius: '8px',
+                                border: isSelectedTarget
+                                  ? '2px solid #004F27'
+                                  : isOccupiedByMe
+                                  ? '2px solid #183629'
+                                  : isTaken
+                                  ? '1px solid #FECACA'
+                                  : '1px solid #BBF7D0',
+                                backgroundColor: isSelectedTarget
+                                  ? '#DCF1E3'
+                                  : isOccupiedByMe
+                                  ? '#EBF6EE'
+                                  : isTaken
+                                  ? '#FEF2F2'
+                                  : '#F0FDF4',
+                                cursor: isLocked || isTaken || isOccupiedByMe ? 'not-allowed' : 'pointer',
+                                display: 'flex',
+                                flexDirection: 'column',
+                                alignItems: 'center',
+                                gap: '2px',
+                                transition: 'all 0.15s ease'
+                              }}
+                            >
+                              <span style={{ fontSize: '15px', fontWeight: 900, color: isOccupiedByMe ? '#183629' : isTaken ? '#DC2626' : '#059669' }}>
+                                {wind.kanji}
+                              </span>
+                              <span style={{ fontSize: '10px', fontWeight: 700, color: '#475569' }}>
+                                {wind.name}
+                              </span>
+                              <span style={{
+                                fontSize: '9px',
+                                fontWeight: 800,
+                                color: isSelectedTarget
+                                  ? '#004F27'
+                                  : isOccupiedByMe
+                                  ? '#183629'
+                                  : isTaken
+                                  ? '#DC2626'
+                                  : '#059669',
+                                marginTop: '2px'
+                              }}>
+                                {isSelectedTarget
+                                  ? 'Tujuan'
+                                  : isOccupiedByMe
+                                  ? 'Anda'
+                                  : isTaken
+                                  ? 'Terisi'
+                                  : 'Pilih'}
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Modal Footer */}
+            <div style={{
+              padding: '14px 24px',
+              backgroundColor: '#FAF8F5',
+              borderTop: '1px solid #E2E8F0',
+              display: 'flex',
+              justifyContent: 'space-between',
+              alignItems: 'center',
+              flexShrink: 0,
+              gap: '12px'
+            }}>
+              <div>
+                {targetSeatForSwitch ? (
+                  <div style={{ fontSize: '12.5px', color: '#183629', fontWeight: 700 }}>
+                    Pindah ke: {tables.find(t => t.id === targetTableForSwitch)?.nomor} &bull; Kursi {WIND_DETAILS[targetSeatForSwitch]?.kanji} ({WIND_DETAILS[targetSeatForSwitch]?.name})
+                  </div>
+                ) : (
+                  <div style={{ fontSize: '12px', color: '#64748B' }}>
+                    Klik salah satu kursi kosong di atas untuk memilih tujuan pindah.
+                  </div>
+                )}
+              </div>
+
+              <div style={{ display: 'flex', gap: '8px' }}>
+                <button
+                  type="button"
+                  onClick={() => setSwitchSeatModalOpen(false)}
+                  style={{
+                    backgroundColor: '#F1F5F9',
+                    color: '#475569',
+                    padding: '9px 16px',
+                    borderRadius: '8px',
+                    fontSize: '12.5px',
+                    fontWeight: 700,
+                    border: '1px solid #CBD5E1',
+                    cursor: 'pointer'
+                  }}
+                >
+                  Batal
                 </button>
                 <button
                   type="button"
-                  disabled={isProcessing}
-                  onClick={handleProceedPayment}
+                  disabled={!targetSeatForSwitch || isSwitchingSeat}
+                  onClick={handleConfirmSwitchSeat}
                   style={{
-                    backgroundColor: isProcessing ? '#94A3B8' : '#183629',
+                    backgroundColor: (!targetSeatForSwitch || isSwitchingSeat) ? '#94A3B8' : '#183629',
                     color: '#FAF8F5',
-                    padding: '11px 22px',
+                    padding: '9px 20px',
                     borderRadius: '8px',
-                    fontSize: '13px',
+                    fontSize: '12.5px',
                     fontWeight: 800,
                     border: 'none',
-                    cursor: isProcessing ? 'not-allowed' : 'pointer',
+                    cursor: (!targetSeatForSwitch || isSwitchingSeat) ? 'not-allowed' : 'pointer',
                     display: 'flex',
                     alignItems: 'center',
-                    gap: '6px',
-                    boxShadow: '0 4px 12px rgba(24, 54, 41, 0.25)'
+                    gap: '6px'
                   }}
                 >
-                  <Lock size={14} />
-                  <span>{isProcessing ? 'Memproses...' : 'Kunci Kursi & Lanjut Bayar'}</span>
+                  <ArrowRightLeft size={14} />
+                  <span>{isSwitchingSeat ? 'Memproses...' : 'Konfirmasi Pindah Kursi'}</span>
                 </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* =========================================================================
+          MODAL SIMULASI & GATEWAY PEMBAYARAN MIDTRANS (Pelunasan Booking Pending)
+         ========================================================================= */}
+      {pendingPaymentModalOpen && activePendingPaymentBooking && (
+        <div style={{
+          position: 'fixed',
+          inset: 0,
+          backgroundColor: 'rgba(15, 23, 42, 0.7)',
+          backdropFilter: 'blur(5px)',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          zIndex: 9999,
+          padding: '16px'
+        }}>
+          <div style={{
+            backgroundColor: '#FFFFFF',
+            borderRadius: '16px',
+            maxWidth: '480px',
+            width: '100%',
+            overflow: 'hidden',
+            boxShadow: '0 25px 50px -12px rgba(0, 0, 0, 0.25)',
+            border: '1px solid #E2E8F0'
+          }}>
+            {/* Header */}
+            <div style={{
+              backgroundColor: '#183629',
+              padding: '18px 24px',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              color: '#FAF8F5'
+            }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                <QrCode size={20} color="#EAB308" />
+                <div>
+                  <h3 style={{ margin: 0, fontSize: '16px', fontWeight: 800 }}>Simulasi Pembayaran Midtrans</h3>
+                  <p style={{ margin: 0, fontSize: '11px', color: '#CBD5E1' }}>Gateway Midtrans Snap (Sandbox)</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setPendingPaymentModalOpen(false);
+                }}
+                style={{
+                  background: 'none',
+                  border: 'none',
+                  color: '#CBD5E1',
+                  cursor: 'pointer',
+                  padding: '4px',
+                  display: 'flex',
+                  alignItems: 'center'
+                }}
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            {/* Body */}
+            <div style={{ padding: '24px' }}>
+              <div style={{
+                backgroundColor: '#F8FAFC',
+                border: '1px solid #E2E8F0',
+                borderRadius: '12px',
+                padding: '16px',
+                marginBottom: '20px'
+              }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '8px', fontSize: '13px' }}>
+                  <span style={{ color: '#64748B' }}>Kode Booking:</span>
+                  <span style={{ fontWeight: 700, color: '#1E293B' }}>{activePendingPaymentBooking.booking.id}</span>
+                </div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '8px', fontSize: '13px' }}>
+                  <span style={{ color: '#64748B' }}>Order ID Midtrans:</span>
+                  <span style={{ fontWeight: 600, color: '#334155', fontFamily: 'monospace' }}>{activePendingPaymentBooking.orderId}</span>
+                </div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '14px', paddingTop: '8px', borderTop: '1px dashed #CBD5E1' }}>
+                  <span style={{ fontWeight: 700, color: '#183629' }}>Total Pembayaran:</span>
+                  <span style={{ fontWeight: 800, color: '#004F27', fontSize: '16px' }}>
+                    Rp {activePendingPaymentBooking.amount.toLocaleString('id-ID')}
+                  </span>
+                </div>
+              </div>
+
+              <div style={{
+                backgroundColor: '#FEF3C7',
+                border: '1px solid #FDE68A',
+                borderRadius: '10px',
+                padding: '12px 14px',
+                marginBottom: '20px',
+                display: 'flex',
+                gap: '10px'
+              }}>
+                <Info size={16} color="#B45309" style={{ flexShrink: 0, marginTop: '2px' }} />
+                <div style={{ fontSize: '12px', color: '#92400E', lineHeight: '1.4' }}>
+                  Popup Midtrans Snap telah aktif. Anda dapat membuka kembali gateway resmi Midtrans, atau memilih simulasi instan untuk pengujian otomatis.
+                </div>
+              </div>
+
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                {/* Tombol 1: Buka Gateway Midtrans Snap */}
+                <button
+                  type="button"
+                  onClick={async () => {
+                    if (activePendingPaymentBooking.snapToken) {
+                      const hasilPopup = await bukaPopupBayar(activePendingPaymentBooking.snapToken);
+                      const hasil =
+                        hasilPopup === 'closed' || hasilPopup === 'error'
+                          ? await cekStatus(activePendingPaymentBooking.numericId)
+                          : await tungguStatus(activePendingPaymentBooking.numericId);
+
+                      if (hasil.status === 'paid') {
+                        const updated = localBookings.map((b) => {
+                          const bId = b.pemesananId || b.id;
+                          if (bId === activePendingPaymentBooking.booking.id || bId === activePendingPaymentBooking.numericId) {
+                            return { ...b, status: 'confirmed', statusLabel: 'Terkonfirmasi & Lunas' };
+                          }
+                          return b;
+                        });
+                        setLocalBookings(updated);
+                        saveUserBookings(updated);
+                        setPendingPaymentModalOpen(false);
+                        showAlertModal('Pembayaran berhasil diselesaikan via Midtrans! Meja Anda telah terkonfirmasi lunas.', 'Pembayaran Berhasil');
+                      } else {
+                        showAlertModal('Pembayaran belum terdeteksi selesai di gateway. Jika Anda ingin menandai lunas untuk pengujian / asistensi, gunakan tombol "Simulasi Instan".', 'Status Belum Lunas');
+                      }
+                    }
+                  }}
+                  style={{
+                    backgroundColor: '#183629',
+                    color: '#FAF8F5',
+                    padding: '12px',
+                    borderRadius: '10px',
+                    fontSize: '13.5px',
+                    fontWeight: 700,
+                    border: 'none',
+                    cursor: 'pointer',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    gap: '8px',
+                    boxShadow: '0 2px 8px rgba(24, 54, 41, 0.25)'
+                  }}
+                >
+                  <CreditCard size={16} />
+                  <span>Buka Gateway Midtrans Snap</span>
+                </button>
+
+                {/* Tombol 2: Simulasi Bayar Instan (Tandai Lunas) */}
+                <button
+                  type="button"
+                  disabled={isSimulatingInstant}
+                  onClick={handleExecuteInstantSimulation}
+                  style={{
+                    backgroundColor: '#059669',
+                    color: '#FFFFFF',
+                    padding: '12px',
+                    borderRadius: '10px',
+                    fontSize: '13.5px',
+                    fontWeight: 700,
+                    border: 'none',
+                    cursor: isSimulatingInstant ? 'not-allowed' : 'pointer',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    gap: '8px'
+                  }}
+                >
+                  {isSimulatingInstant ? (
+                    <>
+                      <Loader2 size={16} style={{ animation: 'spin 1s linear infinite' }} />
+                      <span>Memverifikasi Simulasi...</span>
+                    </>
+                  ) : (
+                    <>
+                      <CheckCircle size={16} />
+                      <span>Simulasi Instan (Tandai Lunas / Test)</span>
+                    </>
+                  )}
+                </button>
+
+                {/* Tombol 3: Link ke Midtrans Sandbox Simulator External */}
+                <a
+                  href="https://simulator.sandbox.midtrans.com"
+                  target="_blank"
+                  rel="noreferrer"
+                  style={{
+                    backgroundColor: '#F1F5F9',
+                    color: '#334155',
+                    padding: '10px',
+                    borderRadius: '10px',
+                    fontSize: '12.5px',
+                    fontWeight: 600,
+                    border: '1px solid #CBD5E1',
+                    textDecoration: 'none',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    gap: '6px'
+                  }}
+                >
+                  <span>Buka Midtrans Sandbox Simulator External</span>
+                  <ArrowRight size={13} />
+                </a>
               </div>
             </div>
           </div>
@@ -3297,7 +4431,9 @@ function PemesananContent() {
               </div>
               <button
                 type="button"
-                onClick={() => setNoticeDialog({ ...noticeDialog, isOpen: false })}
+                onClick={() => {
+                  setNoticeDialog({ ...noticeDialog, isOpen: false });
+                }}
                 style={{
                   background: 'none',
                   border: 'none',
@@ -3343,7 +4479,9 @@ function PemesananContent() {
               <div style={{ marginTop: '22px', display: 'flex', justifyContent: 'flex-end' }}>
                 <button
                   type="button"
-                  onClick={() => setNoticeDialog({ ...noticeDialog, isOpen: false })}
+                  onClick={() => {
+                    setNoticeDialog({ ...noticeDialog, isOpen: false });
+                  }}
                   style={{
                     backgroundColor: '#183629',
                     color: '#FAF8F5',

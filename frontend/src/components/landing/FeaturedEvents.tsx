@@ -24,7 +24,7 @@ export default function FeaturedEvents({ onSelectEvent }: FeaturedEventsProps) {
 
   useEffect(() => {
     let isMounted = true;
-    ApiClient.getEvents({ status: 'active' })
+    ApiClient.getEvents({ status: 'active', sort_order: 'desc' })
       .then((res) => {
         if (isMounted && res.success && Array.isArray(res.data)) {
           setEvents(res.data);
@@ -40,13 +40,33 @@ export default function FeaturedEvents({ onSelectEvent }: FeaturedEventsProps) {
     };
   }, []);
 
-  const filteredEvents = events.filter((ev) => {
-    if (activeTab === 'all') return true;
-    const cat = (ev.kategori || ev.jenis_event || '').toLowerCase();
-    if (activeTab === 'event') return cat.includes('event') || cat.includes('kompetisi') || cat.includes('turnamen');
-    if (activeTab === 'casual') return cat.includes('santai') || cat.includes('casual') || cat.includes('mabar');
-    return true;
-  });
+  const filteredEvents = React.useMemo(() => {
+    const list = events.filter((ev) => {
+      if (activeTab === 'all') return true;
+      const cat = (ev.kategori || ev.jenis_event || '').toLowerCase();
+      if (activeTab === 'event') return cat.includes('event') || cat.includes('kompetisi') || cat.includes('turnamen');
+      if (activeTab === 'casual') return cat.includes('santai') || cat.includes('casual') || cat.includes('mabar');
+      return true;
+    });
+
+    // Urutkan event terbaru paling atas:
+    // 1. Tanggal event terbaru (DESC)
+    // 2. Waktu mulai terbaru (DESC)
+    // 3. ID / created_at terbaru (DESC)
+    return [...list].sort((a, b) => {
+      const dateA = a.tanggal_event ? new Date(a.tanggal_event).getTime() : 0;
+      const dateB = b.tanggal_event ? new Date(b.tanggal_event).getTime() : 0;
+      if (dateB !== dateA) {
+        return dateB - dateA;
+      }
+      const timeA = a.waktu_mulai || '';
+      const timeB = b.waktu_mulai || '';
+      if (timeB !== timeA) {
+        return timeB.localeCompare(timeA);
+      }
+      return Number(b.id || 0) - Number(a.id || 0);
+    });
+  }, [events, activeTab]);
 
   return (
     <section id="events" className="landing-section">
@@ -205,7 +225,7 @@ export default function FeaturedEvents({ onSelectEvent }: FeaturedEventsProps) {
                         className="landing-btn-reserve"
                         style={{ padding: '8px 14px', fontSize: '12px', textDecoration: 'none' }}
                       >
-                        <span>Pesan Kursi</span>
+                        <span>Lihat Detail Event</span>
                         <ArrowRight size={13} strokeWidth={2} />
                       </Link>
                     </div>

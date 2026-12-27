@@ -161,11 +161,11 @@ export default function LandingNavbar({ activeItem }: LandingNavbarProps) {
               </div>
             ) : (
               <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                <Link href="/login" className="landing-btn-login-outline">
+                <Link href="/login" id="nav-login-btn" className="landing-btn-login-outline">
                   <UserIcon size={14} color="#E2BC55" />
                   <span>Login</span>
                 </Link>
-                <Link href="/register" className="landing-btn-register-solid">
+                <Link href="/register" id="nav-register-btn" className="landing-btn-register-solid">
                   <span>Daftar</span>
                 </Link>
               </div>

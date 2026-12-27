@@ -16,6 +16,7 @@ declare global {
           onClose?: () => void;
         }
       ) => void;
+      hide?: () => void;
     };
   }
 }
@@ -103,6 +104,7 @@ export function buatPesanan(payload: {
   jenis_pemesanan: 'Casual' | 'Competitive';
   kursi_pilihan: 'ton' | 'nan' | 'sha' | 'pei';
   total_biaya?: number;
+  event_id?: number | null;
 }): Promise<PesananBaru> {
   return panggil<PesananBaru>('/pemesanans', { method: 'POST', body: JSON.stringify(payload) });
 }
@@ -117,17 +119,23 @@ export function bukaPopupBayar(snapToken: string): Promise<'success' | 'pending'
       resolve('error');
       return;
     }
-    window.snap.pay(snapToken, {
-      onSuccess: () => resolve('success'),
-      onPending: () => resolve('pending'),
-      onError: () => resolve('error'),
-      onClose: () => resolve('closed'),
-    });
+
+    try {
+      window.snap.pay(snapToken, {
+        onSuccess: () => resolve('success'),
+        onPending: () => resolve('pending'),
+        onError: () => resolve('error'),
+        onClose: () => resolve('closed'),
+      });
+    } catch (err) {
+      console.warn('Midtrans Snap pay notice:', err);
+      resolve('closed');
+    }
   });
 }
 
-// Cek status tiap beberapa detik sampai tidak "pending" lagi (atau waktu habis).
-export async function tungguStatus(id: number, maksMs = 2 * 60 * 1000, jedaMs = 3000): Promise<HasilStatus> {
+// Cek status tiap beberapa detik sampai tidak "pending" lagi (atau waktu habis maks 4 detik).
+export async function tungguStatus(id: number, maksMs = 4000, jedaMs = 1500): Promise<HasilStatus> {
   const batas = Date.now() + maksMs;
   let terakhir = await cekStatus(id);
   while (terakhir.status === 'pending' && Date.now() < batas) {

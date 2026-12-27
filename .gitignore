@@ -40,3 +40,4 @@ Thumbs.db
 # Temporary & Root Diagram Artifacts
 /sequence-diagram.*
 /frontend/public/sequence-diagram.*
+/docs/assets/sequence-diagram.*
