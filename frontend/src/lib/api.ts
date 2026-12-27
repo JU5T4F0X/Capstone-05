@@ -520,6 +520,7 @@ export class ApiClient {
   // ── Meja Endpoints ────────────────────────────────────────────────────────
   public static async getMejas(params?: {
     venue_id?: number | string;
+    event_id?: number | string;
     tanggal_main?: string;
     waktu_mulai?: string;
     durasi_jam?: number;
@@ -530,6 +531,7 @@ export class ApiClient {
     }
     const query = new URLSearchParams();
     if (params?.venue_id) query.append('venue_id', String(params.venue_id));
+    if (params?.event_id) query.append('event_id', String(params.event_id));
     if (params?.tanggal_main) query.append('tanggal_main', params.tanggal_main);
     if (params?.waktu_mulai) query.append('waktu_mulai', params.waktu_mulai);
     if (params?.durasi_jam) query.append('durasi_jam', String(params.durasi_jam));

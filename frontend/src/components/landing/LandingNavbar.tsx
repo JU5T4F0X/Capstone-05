@@ -32,7 +32,6 @@ export default function LandingNavbar({ activeItem }: LandingNavbarProps) {
     } else if (pathname?.startsWith('/jadwal')) {
       setActiveSection('jadwal');
     } else if (pathname?.startsWith('/venues')) {
-      setActiveSection('venues');
     } else if (pathname === '/') {
       setActiveSection('beranda');
     }

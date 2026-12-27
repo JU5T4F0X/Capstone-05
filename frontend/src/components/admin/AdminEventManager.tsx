@@ -244,6 +244,9 @@ export default function AdminEventManager() {
     });
   }, [events, searchQuery, statusFilter, categoryFilter]);
 
+  const selectedFormVenue = venues.find((v) => String(v.id) === String(formData.venue_id));
+  const maxAvailableTablesForVenue = Math.max(1, Number(selectedFormVenue?.jumlah_meja) || 20);
+
   // Handle open create modal
   const handleOpenCreate = () => {
     const firstVenueId = venues.length > 0 ? String(venues[0].id) : '1';
@@ -923,7 +926,16 @@ export default function AdminEventManager() {
                     </label>
                     <select
                       value={formData.venue_id}
-                      onChange={(e) => setFormData({ ...formData, venue_id: e.target.value })}
+                      onChange={(e) => {
+                        const nextVenueId = e.target.value;
+                        const nextVenue = venues.find((v) => String(v.id) === String(nextVenueId));
+                        const nextMax = Math.max(1, Number(nextVenue?.jumlah_meja) || 20);
+                        setFormData({
+                          ...formData,
+                          venue_id: nextVenueId,
+                          jumlah_meja: Math.min(Math.max(1, Number(formData.jumlah_meja) || 1), nextMax),
+                        });
+                      }}
                       style={{
                         width: '100%',
                         height: '42px',
@@ -938,7 +950,7 @@ export default function AdminEventManager() {
                     >
                       {venues.map((v) => (
                         <option key={v.id} value={v.id}>
-                          {v.nama_venue} ({v.alamat.split(',')[0]})
+                          {v.nama_venue} ({v.jumlah_meja ?? 4} Meja Tersedia)
                         </option>
                       ))}
                     </select>
@@ -1069,17 +1081,17 @@ export default function AdminEventManager() {
                   </div>
 
                   <div>
-                    <label style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '12px', fontWeight: 700, color: '#183629', marginBottom: '6px', height: '18px' }}>
-                      <span>Alokasi Meja *</span>
+                    <label style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '6px', whiteSpace: 'nowrap', fontSize: '12px', fontWeight: 700, color: '#183629', marginBottom: '6px', height: '18px' }}>
+                      <span>Alokasi Meja <span style={{ color: '#DC2626' }}>*</span></span>
                       <span style={{ fontSize: '11px', color: '#004F27', fontWeight: 600 }}>({(Number(formData.jumlah_meja) || 1) * 4} Kursi)</span>
                     </label>
                     <input
                       type="number"
                       min={1}
-                      max={100}
+                      max={maxAvailableTablesForVenue}
                       required
                       value={formData.jumlah_meja}
-                      onChange={(e) => setFormData({ ...formData, jumlah_meja: Math.max(1, parseInt(e.target.value) || 1) })}
+                      onChange={(e) => setFormData({ ...formData, jumlah_meja: Math.min(maxAvailableTablesForVenue, Math.max(1, parseInt(e.target.value) || 1)) })}
                       style={{
                         width: '100%',
                         height: '42px',
@@ -1094,6 +1106,9 @@ export default function AdminEventManager() {
                         backgroundColor: '#FAF8F5'
                       }}
                     />
+                    <div style={{ fontSize: '11px', color: '#5A675E', marginTop: '4px' }}>
+                      Maks. {maxAvailableTablesForVenue} meja tersedia
+                    </div>
                   </div>
 
                   <div>
@@ -1376,12 +1391,21 @@ export default function AdminEventManager() {
                       </label>
                       <select
                         value={formData.venue_id}
-                        onChange={(e) => setFormData({ ...formData, venue_id: e.target.value })}
+                        onChange={(e) => {
+                          const nextVenueId = e.target.value;
+                          const nextVenue = venues.find((v) => String(v.id) === String(nextVenueId));
+                          const nextMax = Math.max(1, Number(nextVenue?.jumlah_meja) || 20);
+                          setFormData({
+                            ...formData,
+                            venue_id: nextVenueId,
+                            jumlah_meja: Math.min(Math.max(1, Number(formData.jumlah_meja) || 1), nextMax),
+                          });
+                        }}
                         className="adm-form-select"
                       >
                         {venues.map((v) => (
                           <option key={v.id} value={v.id} title={v.nama_venue}>
-                            {v.nama_venue} • {v.alamat.split(',')[0]}
+                            {v.nama_venue} • {v.jumlah_meja ?? 4} Meja Tersedia
                           </option>
                         ))}
                       </select>
@@ -1482,17 +1506,17 @@ export default function AdminEventManager() {
                     </div>
 
                     <div>
-                      <label className="adm-form-label" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', height: '18px' }}>
-                        <span>Alokasi Meja *</span>
+                      <label className="adm-form-label" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '6px', whiteSpace: 'nowrap', height: '18px' }}>
+                        <span>Alokasi Meja <span style={{ color: '#DC2626' }}>*</span></span>
                         <span style={{ fontSize: '11px', color: '#004F27', fontWeight: 600 }}>({(Number(formData.jumlah_meja) || 1) * 4} Kursi)</span>
                       </label>
                       <input
                         type="number"
                         min={1}
-                        max={100}
+                        max={maxAvailableTablesForVenue}
                         required
                         value={formData.jumlah_meja}
-                        onChange={(e) => setFormData({ ...formData, jumlah_meja: Math.max(1, parseInt(e.target.value) || 1) })}
+                        onChange={(e) => setFormData({ ...formData, jumlah_meja: Math.min(maxAvailableTablesForVenue, Math.max(1, parseInt(e.target.value) || 1)) })}
                         className="adm-form-input"
                         style={{
                           height: '42px',
@@ -1503,6 +1527,9 @@ export default function AdminEventManager() {
                           fontWeight: 700
                         }}
                       />
+                      <div style={{ fontSize: '11px', color: '#5A675E', marginTop: '4px' }}>
+                        Maks. {maxAvailableTablesForVenue} meja tersedia
+                      </div>
                     </div>
 
                     <div>

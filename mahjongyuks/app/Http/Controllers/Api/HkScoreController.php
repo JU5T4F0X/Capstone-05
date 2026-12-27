@@ -1350,7 +1350,8 @@ class HkScoreController extends Controller
      */
     protected function mapSeatWindToCompass(?string $posisi, array $usedWinds = []): string
     {
-        $winds = ['East', 'South', 'West', 'North'];
+        // Urutan rotasi clockwise: Timur (East) -> Utara (North) -> Barat (West) -> Selatan (South)
+        $winds = ['East', 'North', 'West', 'South'];
         $clean = strtolower(trim((string)$posisi));
         $mapped = match($clean) {
             'ton', 'east', 'timur' => 'East',
@@ -1427,15 +1428,18 @@ class HkScoreController extends Controller
             $targetVenueIds = $targetVenueIds->filter()->unique()->values()->toArray();
 
             $venueTables = !empty($targetVenueIds)
-                ? Meja::whereIn('venue_id', $targetVenueIds)->orderBy('nomor_meja')->get()
+                ? Meja::whereIn('venue_id', $targetVenueIds)->orderBy('id')->get()
                 : collect();
 
-            // Jika venue belum punya meja fisik terdaftar di DB, gunakan 2 meja default
+            $allocatedEventTables = EventController::parseEventTableCount($event->kuota);
+
+            // Jika venue belum punya meja fisik terdaftar di DB, gunakan jumlah meja alokasi event
             if ($venueTables->isEmpty()) {
-                $venueTables = collect([
-                    (object) ['id' => null, 'nomor_meja' => 'Meja 01'],
-                    (object) ['id' => null, 'nomor_meja' => 'Meja 02'],
-                ]);
+                $fallbackList = [];
+                for ($i = 1; $i <= max(1, $allocatedEventTables); $i++) {
+                    $fallbackList[] = (object) ['id' => null, 'nomor_meja' => 'Meja ' . $i];
+                }
+                $venueTables = collect($fallbackList);
             }
 
             // Ambil semua pemesanan pada venue dan rentang jam event ini
@@ -1509,18 +1513,56 @@ class HkScoreController extends Controller
 
             $unassignedPlayerIds = $directRegisteredPlayers->diff($allBookedPlayerIds->unique())->values()->toArray();
 
-            // Buat atau sinkronkan GameTable untuk setiap meja di venue
-            foreach ($venueTables as $vt) {
-                $cleanNomor = preg_match('/(\d+)/', (string)$vt->nomor_meja, $m) ? str_pad($m[1], 2, '0', STR_PAD_LEFT) : '01';
-                $tableName = "Meja {$cleanNomor} (Meja Otomatis)";
-
-                $gameTable = GameTable::firstOrCreate(
-                    ['sesi_id' => $session->id, 'nomor_meja' => $tableName],
-                    ['meja_id' => $vt->id, 'status' => 'aktif']
-                );
-                if ($vt->id && $gameTable->meja_id !== $vt->id) {
-                    $gameTable->update(['meja_id' => $vt->id]);
+            // Batasi meja sesi sesuai alokasi meja event (tetap pertahankan meja yang sudah memiliki booking nyata)
+            $activeVenueTables = collect();
+            foreach ($venueTables->values() as $vIdx => $vt) {
+                $hasBookedPlayers = $vt->id && !empty($tableAssignedPlayers[$vt->id]);
+                if ($vIdx < $allocatedEventTables || $hasBookedPlayers) {
+                    $activeVenueTables->push($vt);
                 }
+            }
+            if ($activeVenueTables->isEmpty() && $venueTables->isNotEmpty()) {
+                $activeVenueTables->push($venueTables->first());
+            }
+
+            $keptTableIds = [];
+
+            // Buat atau sinkronkan GameTable untuk setiap meja yang dialokasikan pada event
+            foreach ($activeVenueTables->values() as $tIdx => $vt) {
+                $tableNumber = $tIdx + 1;
+                $tableName = "Meja {$tableNumber}";
+
+                // Cari berdasarkan meja_id terlebih dahulu atau format lama agar tidak menduplikasi meja sesi yang sudah ada
+                $legacyName = 'Meja ' . str_pad($tableNumber, 2, '0', STR_PAD_LEFT) . ' (Meja Otomatis)';
+                $gameTable = null;
+                if ($vt->id) {
+                    $gameTable = GameTable::where('sesi_id', $session->id)->where('meja_id', $vt->id)->first();
+                }
+                if (!$gameTable) {
+                    $gameTable = GameTable::where('sesi_id', $session->id)
+                        ->whereIn('nomor_meja', [$tableName, $legacyName])
+                        ->first();
+                }
+                if (!$gameTable) {
+                    $gameTable = GameTable::create([
+                        'sesi_id' => $session->id,
+                        'nomor_meja' => $tableName,
+                        'meja_id' => $vt->id,
+                        'status' => 'aktif',
+                    ]);
+                } else {
+                    $updates = [];
+                    if ($vt->id && $gameTable->meja_id !== $vt->id) {
+                        $updates['meja_id'] = $vt->id;
+                    }
+                    if ($gameTable->nomor_meja !== $tableName) {
+                        $updates['nomor_meja'] = $tableName;
+                    }
+                    if (!empty($updates)) {
+                        $gameTable->update($updates);
+                    }
+                }
+                $keptTableIds[] = $gameTable->id;
 
                 // Pastikan ronde 1 aktif
                 if (!GameRound::where('game_table_id', $gameTable->id)->exists()) {
@@ -1575,6 +1617,20 @@ class HkScoreController extends Controller
                             'player_id' => $pId,
                             'seat_wind' => $wind,
                         ]);
+                    }
+                }
+            }
+
+            // Bersihkan meja kosong berlebih yang melampaui kuota meja event (tanpa menghapus meja yang sudah memiliki riwayat ronde kemenangan)
+            if (!empty($keptTableIds)) {
+                $extraSessionTables = GameTable::where('sesi_id', $session->id)
+                    ->whereNotIn('id', $keptTableIds)
+                    ->get();
+                foreach ($extraSessionTables as $est) {
+                    $hasWins = WinRecord::where('game_table_id', $est->id)->exists();
+                    if (!$hasWins && $est->tablePlayers()->count() === 0) {
+                        GameRound::where('game_table_id', $est->id)->delete();
+                        $est->delete();
                     }
                 }
             }

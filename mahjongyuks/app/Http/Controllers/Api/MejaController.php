@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
+use App\Models\Event;
 use App\Models\Meja;
 use App\Models\Pemesanan;
 use App\Models\Venue;
@@ -22,16 +23,31 @@ class MejaController extends Controller
     {
         $request->validate([
             'venue_id' => 'nullable',
+            'event_id' => 'nullable|integer',
             'tanggal_main' => 'nullable|date',
             'waktu_mulai' => 'nullable|date_format:H:i',
             'durasi_jam' => 'nullable|integer|min:1|max:24',
             'status' => 'nullable|string',
         ]);
 
+        $targetEvent = null;
+        $allocatedEventTables = null;
+        $effectiveVenueId = $request->input('venue_id');
+
+        if ($request->filled('event_id')) {
+            $targetEvent = Event::find($request->input('event_id'));
+            if ($targetEvent) {
+                if ($targetEvent->venue_id) {
+                    $effectiveVenueId = $targetEvent->venue_id;
+                }
+                $allocatedEventTables = EventController::parseEventTableCount($targetEvent->kuota);
+            }
+        }
+
         $query = Meja::with('venue');
 
-        if ($request->filled('venue_id')) {
-            $query->where('venue_id', $request->venue_id);
+        if (!empty($effectiveVenueId)) {
+            $query->where('venue_id', $effectiveVenueId);
         }
 
         if ($request->filled('status')) {
@@ -39,6 +55,31 @@ class MejaController extends Controller
         }
 
         $mejas = $query->orderBy('id')->get();
+
+        // Jika venue valid tetapi belum memiliki record meja sama sekali di database, sediakan meja awal otomatis
+        if ($mejas->isEmpty() && !empty($effectiveVenueId)) {
+            $venueModel = Venue::find($effectiveVenueId);
+            if ($venueModel) {
+                $seedCount = max(1, $allocatedEventTables ?? 4);
+                for ($i = 1; $i <= $seedCount; $i++) {
+                    Meja::create([
+                        'venue_id' => $venueModel->id,
+                        'nomor_meja' => 'Meja ' . $i,
+                        'kapasitas' => 4,
+                        'status' => 'tersedia',
+                    ]);
+                }
+                $mejas = Meja::with('venue')
+                    ->where('venue_id', $venueModel->id)
+                    ->orderBy('id')
+                    ->get();
+            }
+        }
+
+        // Batasi jumlah meja yang ditampilkan sesuai alokasi meja pada Event (dan tidak melebihi meja yang tersedia di venue)
+        if ($allocatedEventTables !== null && $allocatedEventTables > 0) {
+            $mejas = $mejas->take($allocatedEventTables)->values();
+        }
 
         // Kursi dan data pemain yang terisi untuk jadwal yang dipilih
         $terisi = [];
@@ -99,7 +140,7 @@ class MejaController extends Controller
             }
         }
 
-        $formatted = $mejas->map(function ($m) use ($terisi, $seatDetails, $tableOccupancy, $partialCount, $firstEmptyTableId, $prevTableMap) {
+        $formatted = $mejas->values()->map(function ($m, $idx) use ($terisi, $seatDetails, $tableOccupancy, $partialCount, $firstEmptyTableId, $prevTableMap, $effectiveVenueId) {
             $occupied = array_values(array_unique($terisi[$m->id] ?? []));
             $occCount = count($occupied);
             $kapasitas = (int) ($m->kapasitas ?: 4);
@@ -157,7 +198,9 @@ class MejaController extends Controller
                 'id' => $m->id,
                 'venue_id' => $m->venue_id,
                 'venue_nama' => $m->venue?->nama_venue,
-                'nomor_meja' => $m->nomor_meja,
+                'nomor_meja' => !empty($effectiveVenueId)
+                    ? ('Meja ' . ($idx + 1))
+                    : VenueController::formatMejaDisplayName($m->nomor_meja, $idx + 1),
                 'kapasitas' => $kapasitas,
                 'status' => $m->status,
                 'occupied_seats' => $occupied,

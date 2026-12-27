@@ -86,6 +86,8 @@ function PemesananContent() {
   const dateParam = searchParams.get('date');
   const timeParam = searchParams.get('time');
   const venueParam = searchParams.get('venue');
+  const venueIdParam = searchParams.get('venue_id');
+  const jumlahMejaParam = searchParams.get('jumlah_meja');
   const typeParam = searchParams.get('type');
 
   // Deteksi apakah pemesanan ini berasal dari jadwal khusus / turnamen event
@@ -137,8 +139,12 @@ function PemesananContent() {
 
   // State Venue & Meja Real-time (Dinon-hardcode, bersumber dari database)
   const [venues, setVenues] = useState<any[]>([]);
-  const [selectedVenueId, setSelectedVenueId] = useState<number | string>(1);
+  const [selectedVenueId, setSelectedVenueId] = useState<number | string>('');
   const [selectedVenue, setSelectedVenue] = useState<any>(null);
+  const [eventTableLimit, setEventTableLimit] = useState<number | null>(
+    jumlahMejaParam ? Math.max(1, parseInt(jumlahMejaParam, 10) || 1) : null
+  );
+  const [venueResolved, setVenueResolved] = useState<boolean>(false);
   const [tables, setTables] = useState<TableArena[]>([]);
   const [loadingTables, setLoadingTables] = useState<boolean>(true);
   const [selectedTableId, setSelectedTableId] = useState<number | null>(null);
@@ -224,17 +230,81 @@ function PemesananContent() {
     }
   }, [user]);
 
-  // ── 1. Fetch Venues Asli dari Database ──
+  // ── 1. Fetch Venues Asli & Sinkronkan Venue / Kuota Meja jika dari Portal Event/Jadwal ──
   useEffect(() => {
-    ApiClient.getVenues().then((res) => {
-      if (res.success && res.data && res.data.length > 0) {
-        setVenues(res.data);
-        const sedayu = res.data.find((v: any) => v.nama_venue?.toLowerCase().includes('sedayu')) || res.data[0];
-        setSelectedVenueId(sedayu.id);
-        setSelectedVenue(sedayu);
+    let cancelled = false;
+
+    async function initVenueAndEvent() {
+      try {
+        const [venuesRes, eventRes] = await Promise.all([
+          ApiClient.getVenues().catch(() => ({ success: false, data: [] as any[] })),
+          eventIdParam
+            ? ApiClient.getEventById(eventIdParam).catch(() => ({ success: false, data: null as any }))
+            : Promise.resolve({ success: false, data: null as any }),
+        ]);
+
+        if (cancelled) return;
+
+        const venueList: any[] = (venuesRes.success && Array.isArray(venuesRes.data)) ? venuesRes.data : [];
+        if (venueList.length > 0) {
+          setVenues(venueList);
+        }
+
+        const evData = eventRes.success ? eventRes.data : null;
+        if (evData) {
+          if (evData.jumlah_meja && Number(evData.jumlah_meja) > 0) {
+            setEventTableLimit(Number(evData.jumlah_meja));
+          }
+          if (evData.tanggal_event && !dateParam) {
+            setSelectedDate(String(evData.tanggal_event).split('T')[0]);
+          }
+        }
+
+        let matchedVenue: any = null;
+
+        // Prioritas 1: venue_id langsung dari database Event
+        if (evData?.venue_id && venueList.length > 0) {
+          matchedVenue = venueList.find((v) => String(v.id) === String(evData.venue_id));
+        }
+
+        // Prioritas 2: venue_id dari URL query param
+        if (!matchedVenue && venueIdParam && venueList.length > 0) {
+          matchedVenue = venueList.find((v) => String(v.id) === String(venueIdParam));
+        }
+
+        // Prioritas 3: pencocokan nama venue dari Event atau URL query param (contoh: "Venue Senopati")
+        const targetVenueName = (evData?.venue || venueParam || '').toLowerCase().trim();
+        if (!matchedVenue && targetVenueName && venueList.length > 0) {
+          matchedVenue =
+            venueList.find((v) => (v.nama_venue || '').toLowerCase().trim() === targetVenueName) ||
+            venueList.find((v) => (v.nama_venue || '').toLowerCase().includes(targetVenueName) || targetVenueName.includes((v.nama_venue || '').toLowerCase()));
+        }
+
+        // Prioritas 4 (Default reguler non-event): toko utama Sedayu City atau venue pertama
+        if (!matchedVenue && venueList.length > 0) {
+          matchedVenue = venueList.find((v) => (v.nama_venue || '').toLowerCase().includes('sedayu')) || venueList[0];
+        }
+
+        if (matchedVenue) {
+          setSelectedVenueId(matchedVenue.id);
+          setSelectedVenue(matchedVenue);
+        } else if (evData?.venue_id) {
+          setSelectedVenueId(evData.venue_id);
+        } else if (venueIdParam) {
+          setSelectedVenueId(venueIdParam);
+        }
+      } finally {
+        if (!cancelled) {
+          setVenueResolved(true);
+        }
       }
-    }).catch(() => {});
-  }, []);
+    }
+
+    initVenueAndEvent();
+    return () => {
+      cancelled = true;
+    };
+  }, [eventIdParam, venueIdParam, venueParam, dateParam]);
 
   // Sinkronkan selectedVenue saat selectedVenueId berubah
   useEffect(() => {
@@ -246,25 +316,34 @@ function PemesananContent() {
 
   // ── 2. Fetch Meja Asli & Status Kursi Terisi dari Backend (Bukan Hardcode) ──
   useEffect(() => {
-    if (!selectedVenueId) return;
+    if (!venueResolved || (!selectedVenueId && !eventIdParam)) return;
     setLoadingTables(true);
 
     ApiClient.getMejas({
-      venue_id: selectedVenueId,
+      venue_id: selectedVenueId || undefined,
+      event_id: eventIdParam || undefined,
       tanggal_main: selectedDate,
       waktu_mulai: selectedTime,
       durasi_jam: durationHours,
     }).then((res) => {
       if (res.success && res.data) {
-        const isSedayu = selectedVenue?.nama_venue?.toLowerCase().includes('sedayu');
-        const mappedTables: TableArena[] = res.data.map((m: any, idx: number) => {
+        const rawTables = eventTableLimit && eventTableLimit > 0
+          ? res.data.slice(0, eventTableLimit)
+          : res.data;
+
+        const activeVenueName = (selectedVenue?.nama_venue || venueParam || '').toLowerCase();
+        const isSedayu = activeVenueName.includes('sedayu') || activeVenueName.includes('game house');
+
+        const mappedTables: TableArena[] = rawTables.map((m: any, idx: number) => {
           const occupiedList: string[] = m.occupied_seats || [];
           const seatDetails: Record<string, any> = m.seat_details || {};
-          const isAuto = isSedayu || m.nomor_meja?.toLowerCase().includes('otomatis');
+          const isAuto = isSedayu;
           const tipe = isAuto ? 'Meja Otomatis Empat Sisi' : 'Set Mahjong Manual & Mat Standar';
           const badgeTipe = isAuto ? 'Meja Otomatis' : 'Meja Manual';
 
-          const centerNum = String(idx + 1).padStart(2, '0');
+          const tableNum = idx + 1;
+          const centerNum = String(tableNum).padStart(2, '0');
+          const cleanTableLabel = `Meja ${tableNum}`;
           let centerSub = 'TERSEDIA';
           if (m.is_full) {
             centerSub = 'LENGKAP';
@@ -319,7 +398,7 @@ function PemesananContent() {
 
           return {
             id: m.id,
-            nomor: m.nomor_meja || `Meja ${centerNum}`,
+            nomor: cleanTableLabel,
             tipe,
             badgeTipe,
             status: m.is_full ? 'penuh' : (m.is_partial ? 'terisi_sebagian' : 'tersedia'),
@@ -345,7 +424,7 @@ function PemesananContent() {
     }).catch(() => {}).finally(() => {
       setLoadingTables(false);
     });
-  }, [selectedVenueId, selectedDate, selectedTime, durationHours, selectedVenue]);
+  }, [venueResolved, selectedVenueId, eventIdParam, eventTableLimit, venueParam, selectedDate, selectedTime, durationHours, selectedVenue]);
 
   // Deteksi apakah user yang sedang login sudah memiliki kursi aktif pada jadwal/slot ini
   const userActiveBooking = useMemo(() => {
@@ -389,7 +468,8 @@ function PemesananContent() {
     if (selectedSeat && currentTable.seats[selectedSeat]?.status === 'available') {
       return;
     }
-    const firstAvail = (['ton', 'nan', 'sha', 'pei'] as WindPosition[]).find(
+    // Urutan prioritas rotasi kursi clockwise: Timur (ton) -> Utara (pei) -> Barat (sha) -> Selatan (nan)
+    const firstAvail = (['ton', 'pei', 'sha', 'nan'] as WindPosition[]).find(
       (pos) => currentTable.seats[pos]?.status === 'available'
     );
     setSelectedSeat(firstAvail || null);
@@ -653,8 +733,8 @@ function PemesananContent() {
         title: isScheduledPortal
           ? `${scheduleTitle} (${portalParam === 'event' ? 'Event' : 'Sesi Terjadwal'})`
           : (mode === 'Competitive' ? 'Sesi Pertandingan Kompetitif Hong Kong Style' : 'Sesi Sparing Casual Hong Kong Style'),
-        venue: venueParam || 'Alicia Bakery Sedayu City (Game House MahjongYuks)',
-        address: 'Sedayu City Kelapa Gading SCBRC Blok C No. 18, Jakarta Utara',
+        venue: selectedVenue?.nama_venue || venueParam || 'Alicia Bakery Sedayu City (Game House MahjongYuks)',
+        address: selectedVenue?.alamat || 'Sedayu City Kelapa Gading SCBRC Blok C No. 18, Jakarta Utara',
         table: `${currentTable?.nomor} (${currentTable?.tipe})`,
         tableId: selectedTableId,
         seatKanji: windInfo.kanji,
@@ -757,6 +837,7 @@ function PemesananContent() {
         kursi_pilihan: selectedSeat,
         total_biaya: totalPrice,
         pilihan_bayar: 'bayar_nanti',
+        ...(eventIdParam ? { event_id: Number(eventIdParam) } : {}),
       }).catch(() => null);
 
       const bookingId = res?.data?.kode_booking || `MJY-BOK-${res?.data?.pemesanan_id || Math.floor(1000 + Math.random() * 9000)}`;
@@ -769,8 +850,8 @@ function PemesananContent() {
         title: isScheduledPortal
           ? `${scheduleTitle} (${portalParam === 'event' ? 'Event' : 'Sesi Terjadwal'})`
           : (mode === 'Competitive' ? 'Sesi Pertandingan Kompetitif Hong Kong Style' : 'Sesi Sparing Casual Hong Kong Style'),
-        venue: venueParam || 'Alicia Bakery Sedayu City (Game House MahjongYuks)',
-        address: 'Sedayu City Kelapa Gading SCBRC Blok C No. 18, Jakarta Utara',
+        venue: selectedVenue?.nama_venue || venueParam || 'Alicia Bakery Sedayu City (Game House MahjongYuks)',
+        address: selectedVenue?.alamat || 'Sedayu City Kelapa Gading SCBRC Blok C No. 18, Jakarta Utara',
         table: `${currentTable?.nomor} (${currentTable?.tipe})`,
         tableId: selectedTableId,
         seatKanji: windInfo.kanji,
@@ -1467,15 +1548,17 @@ function PemesananContent() {
                 <select
                   value={selectedVenueId}
                   onChange={(e) => setSelectedVenueId(e.target.value)}
+                  disabled={isScheduledPortal}
+                  title={isScheduledPortal ? 'Lokasi venue dikunci mengikuti jadwal Event/Sesi' : 'Pilih lokasi venue'}
                   style={{
                     padding: '6px 12px',
                     borderRadius: '6px',
                     border: '1px solid #CBD5E1',
                     fontSize: '12.5px',
                     fontWeight: 600,
-                    backgroundColor: '#FFFFFF',
+                    backgroundColor: isScheduledPortal ? '#F1F5F9' : '#FFFFFF',
                     color: '#0F172A',
-                    cursor: 'pointer',
+                    cursor: isScheduledPortal ? 'not-allowed' : 'pointer',
                     outline: 'none'
                   }}
                 >
@@ -2338,7 +2421,7 @@ function PemesananContent() {
                   <div style={{ display: 'flex', justifyContent: 'space-between', gap: '10px' }}>
                     <span style={{ color: '#5A675E' }}>Venue:</span>
                     <span style={{ fontWeight: 600, color: '#183629', textAlign: 'right' }}>
-                      {venueParam || selectedVenue?.nama_venue || 'Game House Sedayu City'}
+                      {selectedVenue?.nama_venue || venueParam || 'Game House Sedayu City'}
                     </span>
                   </div>
 

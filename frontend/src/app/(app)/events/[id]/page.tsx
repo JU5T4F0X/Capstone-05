@@ -809,6 +809,8 @@ export default function EventDetailPage() {
                         date: event.tanggal_event || '2026-11-05',
                         time: timeStr,
                         venue: event.venue || 'Game House (Sedayu City Kelapa Gading SCBRC)',
+                        ...(event.venue_id ? { venue_id: String(event.venue_id) } : {}),
+                        ...(event.jumlah_meja ? { jumlah_meja: String(event.jumlah_meja) } : {}),
                         type: 'event',
                       });
 

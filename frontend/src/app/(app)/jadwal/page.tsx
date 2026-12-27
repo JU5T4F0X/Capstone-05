@@ -287,6 +287,7 @@ function JadwalContent() {
                           date: ev.tanggal || '2026-11-05',
                           time: ev.waktu || '13:00 - 18:00 WIB',
                           venue: ev.venue || 'Game House (Sedayu City Kelapa Gading SCBRC)',
+                          ...(ev.venue_id ? { venue_id: String(ev.venue_id) } : {}),
                           type: ev.tipe || 'non_event',
                         });
 
