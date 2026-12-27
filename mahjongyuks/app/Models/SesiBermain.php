@@ -56,7 +56,8 @@ class SesiBermain extends Model
     }
 
     /**
-     * Cek apakah sesi masih aktif dan belum melewati batas waktu selesai.
+     * Cek apakah sesi masih aktif dan dapat dimainkan / diinput skornya oleh wasit.
+     * Sesi yang terkait event aktif pada hari ini tetap dapat diinput skornya sepanjang hari.
      */
     public function isCurrentlyPlayable(): bool
     {
@@ -64,10 +65,9 @@ class SesiBermain extends Model
             return false;
         }
 
-        // Cek apakah tanggal dan waktu selesai sudah terlewat
-        if ($this->tanggal_permainan && $this->waktu_selesai) {
-            $endDateTime = \Carbon\Carbon::parse($this->tanggal_permainan->format('Y-m-d') . ' ' . $this->waktu_selesai);
-            if (now()->greaterThanOrEqualTo($endDateTime)) {
+        if ($this->tanggal_permainan) {
+            $today = now()->startOfDay();
+            if ($this->tanggal_permainan->lt($today)) {
                 return false;
             }
         }
