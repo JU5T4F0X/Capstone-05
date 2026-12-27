@@ -15,6 +15,7 @@ class PemesananStoreRequest extends FormRequest
     {
         return [
             'meja_id' => ['required', 'integer', 'exists:mejas,id'],
+            'event_id' => ['nullable', 'integer', 'exists:events,id'],
             'tanggal_main' => ['required', 'date', 'after_or_equal:today'],
             'waktu_mulai' => ['required', 'date_format:H:i'],
             'durasi_jam' => ['required', 'integer', 'min:1', 'max:12'],

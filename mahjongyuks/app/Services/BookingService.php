@@ -47,10 +47,11 @@ class BookingService
      * - Meja yang sedang terisi sebagian harus diprioritaskan sebelum membuka meja baru.
      * - Jika semua meja kosong, wajib mulai dari meja nomor terendah.
      */
-    public function cekRegulasiMeja(Meja $meja, string $tanggalMain, string $mulaiStr, string $selesaiStr): ?string
+    public function cekRegulasiMeja(Meja $meja, string $tanggalMain, string $mulaiStr, string $selesaiStr, ?int $eventId = null): ?string
     {
         $currentMejaOccupied = Pemesanan::where('meja_id', $meja->id)
             ->whereDate('tanggal_main', $tanggalMain)
+            ->untukEvent($eventId)
             ->menempati()
             ->bentrok($mulaiStr, $selesaiStr)
             ->count();
@@ -61,6 +62,7 @@ class BookingService
             $partiallyFilledMejaExists = Pemesanan::whereIn('meja_id', $venueTableIds)
                 ->where('meja_id', '!=', $meja->id)
                 ->whereDate('tanggal_main', $tanggalMain)
+                ->untukEvent($eventId)
                 ->menempati()
                 ->bentrok($mulaiStr, $selesaiStr)
                 ->select('meja_id', DB::raw('count(*) as total'))
@@ -76,6 +78,7 @@ class BookingService
             foreach ($venueTableIds as $vId) {
                 $cnt = Pemesanan::where('meja_id', $vId)
                     ->whereDate('tanggal_main', $tanggalMain)
+                    ->untukEvent($eventId)
                     ->menempati()
                     ->bentrok($mulaiStr, $selesaiStr)
                     ->count();

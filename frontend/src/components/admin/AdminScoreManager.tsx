@@ -145,16 +145,16 @@ export default function AdminScoreManager() {
     try {
       const res = await ApiClient.getHkSessions('active');
       if (res.success && Array.isArray(res.data)) {
-        setSessions(res.data);
-        if (res.data.length > 0) {
+        const activeSessions = res.data.filter((s: SessionData) => s.is_playable);
+        setSessions(activeSessions);
+        if (activeSessions.length > 0) {
           const urlParamSession = typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('session_id') : null;
           const targetSessionId = urlParamSession ? Number(urlParamSession) : selectedSessionId;
-          const currentValid = res.data.find((s: SessionData) => s.id === targetSessionId && s.is_playable);
+          const currentValid = activeSessions.find((s: SessionData) => s.id === targetSessionId);
           if (currentValid) {
             setSelectedSessionId(currentValid.id);
           } else {
-            const playable = res.data.find((s: SessionData) => s.is_playable) || res.data[0];
-            setSelectedSessionId(playable.id);
+            setSelectedSessionId(activeSessions[0].id);
           }
         } else {
           setSelectedSessionId(null);
@@ -822,7 +822,7 @@ export default function AdminScoreManager() {
                 fontSize: '12px',
                 border: '1px solid #FECACA'
               }}>
-                Tidak ada sesi aktif saat ini. Sesi harus dalam status dijadwalkan/berlangsung dan belum melewati jam selesai.
+                Tidak ada sesi yang sedang berjalan saat ini. Hanya sesi aktif yang jam pelaksanaannya sedang berlangsung yang dapat dipilih.
               </div>
             ) : (
               <select

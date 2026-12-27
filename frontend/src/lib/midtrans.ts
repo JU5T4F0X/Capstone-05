@@ -97,6 +97,7 @@ export function muatSnap(): Promise<void> {
 
 export function buatPesanan(payload: {
   meja_id: number;
+  event_id?: number;
   tanggal_main: string;
   waktu_mulai: string;
   durasi_jam: number;

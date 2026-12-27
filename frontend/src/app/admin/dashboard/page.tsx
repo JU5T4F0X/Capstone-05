@@ -504,6 +504,8 @@ function AdminDashboardContent() {
             };
           });
           setTransactions(mappedTx);
+        } else {
+          setTransactions([]);
         }
       }
 
@@ -541,6 +543,8 @@ function AdminDashboardContent() {
             };
           });
           setBookings(mappedBk);
+        } else {
+          setBookings([]);
         }
       }
     } catch (err) {
@@ -1084,24 +1088,23 @@ function AdminDashboardContent() {
                     </div>
                   </div>
 
-                  {/* Card 4: Total Pembayaran */}
+                  {/* Card 4: Total Penjualan & Pembayaran */}
                   <div className="adm-stat-card">
                     <div className="adm-stat-card-header">
-                      <span className="adm-stat-label">Total Pembayaran</span>
+                      <span className="adm-stat-label">Total Penjualan</span>
                       <div className="adm-stat-icon-wrap" style={{ backgroundColor: '#FEF3C7', color: '#D97706' }}>
                         <CreditCard size={18} />
                       </div>
                     </div>
-                    <div className="adm-stat-number">
-                      {transactions.length}{' '}
-                      <span style={{ fontSize: '13px', fontWeight: 600, color: '#5A675E' }}>Transaksi</span>
+                    <div className="adm-stat-number" style={{ fontSize: '20px' }}>
+                      {financialStats?.kpi?.total_revenue_formatted || 'Rp 0'}
                     </div>
                     <div className="adm-stat-meta">
                       <span className="adm-stat-pill adm-stat-pill-amber">
                         {pendingTxCount} Perlu Verifikasi
                       </span>
                       <span style={{ color: '#7A897F' }}>•</span>
-                      <span>{successTxCount} Berhasil</span>
+                      <span>{successTxCount} Sukses ({transactions.length} Total)</span>
                     </div>
                   </div>
 

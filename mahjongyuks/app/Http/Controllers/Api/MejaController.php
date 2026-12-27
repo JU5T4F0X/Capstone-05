@@ -22,9 +22,10 @@ class MejaController extends Controller
     {
         $request->validate([
             'venue_id' => 'nullable',
+            'event_id' => 'nullable|integer',
             'tanggal_main' => 'nullable|date',
             'waktu_mulai' => 'nullable|date_format:H:i',
-            'durasi_jam' => 'nullable|integer|in:1,2,3,4,6',
+            'durasi_jam' => 'nullable|integer|min:1|max:12',
             'status' => 'nullable|string',
         ]);
 
@@ -48,9 +49,11 @@ class MejaController extends Controller
             $mulai = Carbon::createFromFormat('H:i', $request->input('waktu_mulai'));
             $selesai = $mulai->copy()->addHours((int) $request->input('durasi_jam', 4));
             $akhir = $selesai->isSameDay($mulai) ? $selesai->format('H:i:s') : '23:59:59';
+            $eventId = $request->filled('event_id') ? (int) $request->input('event_id') : null;
 
             $pemesanans = Pemesanan::whereIn('meja_id', $mejas->pluck('id'))
                 ->whereDate('tanggal_main', $request->input('tanggal_main'))
+                ->untukEvent($eventId)
                 ->menempati()
                 ->bentrok($mulai->format('H:i:s'), $akhir)
                 ->with(['detailPemesanans.player.user', 'player.user'])

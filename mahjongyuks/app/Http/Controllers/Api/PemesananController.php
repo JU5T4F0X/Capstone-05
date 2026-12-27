@@ -38,6 +38,7 @@ class PemesananController extends Controller
 
         $query = Pemesanan::with([
             'meja.venue',
+            'event',
             'pembayaran',
             'detailPemesanans.player.user',
             'player.user',
@@ -98,9 +99,12 @@ class PemesananController extends Controller
             ['tanggal_daftar' => now(), 'status' => 'active']
         );
 
-        // ── CEK 1 PEMAIN HANYA BOLEH 1 KURSI PER SESI WAKTU (CEGAH DOUBLE-BOOKING) ──
+        $eventId = !empty($d['event_id']) ? (int) $d['event_id'] : null;
+
+        // ── CEK 1 PEMAIN HANYA BOLEH 1 KURSI PER SESI/JADWAL (CEGAH DOUBLE-BOOKING) ──
         $existingBooking = Pemesanan::where('player_id', $player->id)
             ->whereDate('tanggal_main', $d['tanggal_main'])
+            ->untukEvent($eventId)
             ->menempati()
             ->bentrok($mulaiStr, $selesaiStr)
             ->with(['meja', 'detailPemesanans', 'pembayaran'])
@@ -130,17 +134,18 @@ class PemesananController extends Controller
         }
 
         // Tahap 1: cek bentrok kursi + simpan, dalam satu transaksi
-        $hasil = DB::transaction(function () use ($d, $durasi, $player, $mulaiStr, $selesaiStr, $harga) {
+        $hasil = DB::transaction(function () use ($d, $durasi, $player, $mulaiStr, $selesaiStr, $harga, $eventId) {
             $meja = Meja::lockForUpdate()->findOrFail($d['meja_id']);
 
             // ── REGULASI PEMILIHAN MEJA MAHJONGYUKS (Service Layer) ──
-            $regulasiError = $this->bookingService->cekRegulasiMeja($meja, $d['tanggal_main'], $mulaiStr, $selesaiStr);
+            $regulasiError = $this->bookingService->cekRegulasiMeja($meja, $d['tanggal_main'], $mulaiStr, $selesaiStr, $eventId);
             if ($regulasiError) {
                 return ['error_regulasi' => $regulasiError];
             }
 
             $bentrok = Pemesanan::where('meja_id', $meja->id)
                 ->whereDate('tanggal_main', $d['tanggal_main'])
+                ->untukEvent($eventId)
                 ->menempati()
                 ->bentrok($mulaiStr, $selesaiStr)
                 ->whereHas('detailPemesanans', fn ($q) => $q->where('posisi_kursi', $d['kursi_pilihan']))
@@ -154,6 +159,7 @@ class PemesananController extends Controller
             $pemesanan = Pemesanan::create([
                 'player_id' => $player->id,
                 'meja_id' => $meja->id,
+                'event_id' => $eventId,
                 'tanggal_pemesanan' => now()->toDateString(),
                 'tanggal_main' => $d['tanggal_main'],
                 'waktu_mulai' => $mulaiStr,
