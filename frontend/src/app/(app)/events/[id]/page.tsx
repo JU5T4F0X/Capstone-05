@@ -812,8 +812,9 @@ export default function EventDetailPage() {
                         price: String(numericPrice),
                         date: event.tanggal_event || '2026-11-05',
                         time: timeStr,
-                        venue_id: String(venueId),
+                        venue_id: String(event.venue_id || venueId),
                         venue: event.venue || 'Game House (Sedayu City Kelapa Gading SCBRC)',
+                        ...(event.jumlah_meja ? { jumlah_meja: String(event.jumlah_meja) } : {}),
                         type: 'event',
                       });
 

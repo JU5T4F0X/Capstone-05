@@ -4,10 +4,14 @@ namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
 use App\Http\Requests\EventRequest;
+use App\Models\DetailPemesanan;
 use App\Models\Event;
 use App\Models\EventPendaftaran;
 use App\Models\GameRound;
 use App\Models\GameTable;
+use App\Models\Meja;
+use App\Models\Pembayaran;
+use App\Models\Pemesanan;
 use App\Models\Player;
 use App\Models\ScoreRevision;
 use App\Models\SesiBermain;
@@ -20,9 +24,22 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
+use Illuminate\Support\Str;
 
 class EventController extends Controller
 {
+    /**
+     * Urutan rotasi kursi otomatis (Clockwise pada denah meja):
+     * Timur (ton) -> Utara (pei) -> Barat (sha) -> Selatan (nan)
+     */
+    public const AUTO_SEAT_ORDER = ['ton', 'pei', 'sha', 'nan'];
+
+    public const SEAT_LABELS = [
+        'ton' => 'Timur (Ton)',
+        'pei' => 'Utara (Pei)',
+        'sha' => 'Barat (Sha)',
+        'nan' => 'Selatan (Nan)',
+    ];
     /**
      * Ambil daftar seluruh event dengan pencarian dan filter.
      * Masyarakat umum hanya melihat event terpublikasi (bukan draft).
@@ -188,16 +205,37 @@ class EventController extends Controller
 
         if ($existing) {
             if ($existing->status_pendaftaran === 'batal') {
-                // Aktifkan kembali pendaftaran yang sebelumnya dibatalkan
-                $existing->update([
-                    'status_pendaftaran' => 'terdaftar',
-                    'tanggal_daftar' => now(),
-                    'catatan' => $request->input('catatan', $existing->catatan),
-                ]);
+                // Aktifkan kembali pendaftaran & alokasikan kursi otomatis dalam satu transaksi
+                $reassigned = DB::transaction(function () use ($event, $player, $existing, $request) {
+                    $seatInfo = $this->assignInstantEventSeat($event, $player);
+                    if (! $seatInfo) {
+                        return null;
+                    }
+
+                    $catatanBaru = $request->input(
+                        'catatan',
+                        "Auto-seat: {$seatInfo['meja_label']} - Kursi {$seatInfo['kursi_label']} (Booking #{$seatInfo['kode_booking']})"
+                    );
+
+                    $existing->update([
+                        'status_pendaftaran' => 'terdaftar',
+                        'tanggal_daftar' => now(),
+                        'catatan' => $catatanBaru,
+                    ]);
+
+                    return $seatInfo;
+                });
+
+                if (! $reassigned) {
+                    return response()->json([
+                        'success' => false,
+                        'message' => 'Kuota kursi meja untuk event ini telah penuh.',
+                    ], 422);
+                }
 
                 return response()->json([
                     'success' => true,
-                    'message' => "Pendaftaran Anda untuk event '{$event->nama_event}' berhasil diaktifkan kembali.",
+                    'message' => "Pendaftaran diaktifkan kembali! Anda ditempatkan di {$reassigned['meja_label']} — Kursi {$reassigned['kursi_label']}.",
                     'data' => [
                         'pendaftaran_id' => $existing->id,
                         'event_id' => $event->id,
@@ -206,6 +244,11 @@ class EventController extends Controller
                         'nama_player' => $user->nama,
                         'status_pendaftaran' => $existing->status_pendaftaran,
                         'tanggal_daftar' => $existing->tanggal_daftar->format('Y-m-d H:i:s'),
+                        'kode_booking' => $reassigned['kode_booking'],
+                        'meja_id' => $reassigned['meja_id'],
+                        'meja' => $reassigned['meja_label'],
+                        'posisi_kursi' => $reassigned['posisi_kursi'],
+                        'posisi_kursi_label' => $reassigned['kursi_label'],
                     ],
                 ]);
             }
@@ -216,18 +259,41 @@ class EventController extends Controller
             ], 422);
         }
 
-        // 7. Simpan data pendaftaran baru
-        $pendaftaran = EventPendaftaran::create([
-            'event_id' => $event->id,
-            'player_id' => $player->id,
-            'tanggal_daftar' => now(),
-            'status_pendaftaran' => 'terdaftar',
-            'catatan' => $request->input('catatan'),
-        ]);
+        // 7. Simpan data pendaftaran baru + alokasikan kursi otomatis (Timur > Utara > Barat > Selatan)
+        $result = DB::transaction(function () use ($event, $player, $request) {
+            $seatInfo = $this->assignInstantEventSeat($event, $player);
+            if (! $seatInfo) {
+                return null;
+            }
+
+            $userNote = trim((string) $request->input('catatan', ''));
+            $seatNote = "Auto-seat: {$seatInfo['meja_label']} - Kursi {$seatInfo['kursi_label']} (Booking #{$seatInfo['kode_booking']})";
+            $finalNote = $userNote !== '' ? "{$userNote} | {$seatNote}" : $seatNote;
+
+            $pendaftaran = EventPendaftaran::create([
+                'event_id' => $event->id,
+                'player_id' => $player->id,
+                'tanggal_daftar' => now(),
+                'status_pendaftaran' => 'terdaftar',
+                'catatan' => $finalNote,
+            ]);
+
+            return ['pendaftaran' => $pendaftaran, 'seat' => $seatInfo];
+        });
+
+        if (! $result) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Kuota kursi meja untuk event ini telah penuh.',
+            ], 422);
+        }
+
+        $pendaftaran = $result['pendaftaran'];
+        $seatInfo = $result['seat'];
 
         return response()->json([
             'success' => true,
-            'message' => "Pendaftaran berhasil! Anda telah terdaftar pada event '{$event->nama_event}'.",
+            'message' => "Pendaftaran berhasil! Anda ditempatkan otomatis di {$seatInfo['meja_label']} — Kursi {$seatInfo['kursi_label']}.",
             'data' => [
                 'pendaftaran_id' => $pendaftaran->id,
                 'event_id' => $event->id,
@@ -236,6 +302,11 @@ class EventController extends Controller
                 'nama_player' => $user->nama,
                 'status_pendaftaran' => $pendaftaran->status_pendaftaran,
                 'tanggal_daftar' => $pendaftaran->tanggal_daftar->format('Y-m-d H:i:s'),
+                'kode_booking' => $seatInfo['kode_booking'],
+                'meja_id' => $seatInfo['meja_id'],
+                'meja' => $seatInfo['meja_label'],
+                'posisi_kursi' => $seatInfo['posisi_kursi'],
+                'posisi_kursi_label' => $seatInfo['kursi_label'],
             ],
         ], 201);
     }
@@ -273,14 +344,226 @@ class EventController extends Controller
             ], 404);
         }
 
-        $pendaftaran->update([
-            'status_pendaftaran' => 'batal',
-        ]);
+        $event = Event::find($id);
+
+        DB::transaction(function () use ($pendaftaran, $event, $player) {
+            $pendaftaran->update([
+                'status_pendaftaran' => 'batal',
+            ]);
+
+            // Bebaskan juga kursi meja yang ditempati pemain pada jadwal event ini agar bisa diisi pemain lain
+            if ($event && $event->tanggal_event) {
+                $tanggalMain = $event->tanggal_event instanceof \DateTimeInterface
+                    ? $event->tanggal_event->format('Y-m-d')
+                    : substr((string) $event->tanggal_event, 0, 10);
+                $mulaiStr = $event->waktu_mulai ? substr((string) $event->waktu_mulai, 0, 8) : '00:00:00';
+                $selesaiStr = $event->waktu_selesai ? substr((string) $event->waktu_selesai, 0, 8) : '23:59:59';
+
+                $bookingQuery = Pemesanan::where('player_id', $player->id)
+                    ->whereDate('tanggal_main', $tanggalMain)
+                    ->whereIn('status_pemesanan', ['pending', 'confirmed'])
+                    ->bentrok($mulaiStr, $selesaiStr);
+
+                if ($event->venue_id) {
+                    $venueMejaIds = Meja::where('venue_id', $event->venue_id)->pluck('id')->toArray();
+                    if (! empty($venueMejaIds)) {
+                        $bookingQuery->whereIn('meja_id', $venueMejaIds);
+                    }
+                }
+
+                $relatedBookings = $bookingQuery->with('pembayaran')->get();
+                foreach ($relatedBookings as $bk) {
+                    $bk->update(['status_pemesanan' => 'cancelled']);
+                    if ($bk->pembayaran && $bk->pembayaran->status === 'pending') {
+                        $bk->pembayaran->update(['status' => 'failed']);
+                    }
+                }
+            }
+        });
 
         return response()->json([
             'success' => true,
-            'message' => 'Pendaftaran event berhasil dibatalkan.',
+            'message' => 'Pendaftaran event berhasil dibatalkan dan kursi Anda telah dikosongkan kembali.',
         ]);
+    }
+
+    /**
+     * Algoritma penempatan kursi otomatis saat pendaftaran instan tanpa memilih bangku:
+     * - Mengecek meja berurutan dari Meja 1 s/d batas alokasi meja event pada venue terkait.
+     * - Mengecek kursi berputar clockwise: Timur (ton) -> Utara (pei) -> Barat (sha) -> Selatan (nan).
+     * - Jika kursi sudah diduduki pemain lain (manual maupun instan), skip ke kursi berikutnya yang kosong.
+     */
+    public function assignInstantEventSeat(Event $event, Player $player): ?array
+    {
+        $tanggalMain = $event->tanggal_event
+            ? ($event->tanggal_event instanceof \DateTimeInterface
+                ? $event->tanggal_event->format('Y-m-d')
+                : substr((string) $event->tanggal_event, 0, 10))
+            : now()->toDateString();
+
+        $mulaiStr = $event->waktu_mulai ? substr((string) $event->waktu_mulai, 0, 8) : '13:00:00';
+        $selesaiStr = $event->waktu_selesai ? substr((string) $event->waktu_selesai, 0, 8) : '17:00:00';
+        if (strlen($mulaiStr) === 5) {
+            $mulaiStr .= ':00';
+        }
+        if (strlen($selesaiStr) === 5) {
+            $selesaiStr .= ':00';
+        }
+
+        try {
+            $startCarbon = Carbon::parse($tanggalMain . ' ' . $mulaiStr);
+            $endCarbon = Carbon::parse($tanggalMain . ' ' . $selesaiStr);
+            $diffMinutes = $startCarbon->diffInMinutes($endCarbon, false);
+            $durasiJam = $diffMinutes > 0 ? max(1, (int) ceil($diffMinutes / 60)) : 3;
+        } catch (\Throwable $e) {
+            $durasiJam = 3;
+        }
+
+        $allocatedTables = self::parseEventTableCount($event->kuota);
+        $venueId = $event->venue_id ?: 1;
+
+        $venueTables = Meja::where('venue_id', $venueId)
+            ->orderBy('id')
+            ->lockForUpdate()
+            ->get();
+
+        // Pastikan venue memiliki record meja fisik minimal sejumlah alokasi meja event
+        if ($venueTables->isEmpty()) {
+            for ($i = 1; $i <= $allocatedTables; $i++) {
+                Meja::create([
+                    'venue_id' => $venueId,
+                    'nomor_meja' => 'Meja ' . $i,
+                    'kapasitas' => 4,
+                    'status' => 'tersedia',
+                ]);
+            }
+            $venueTables = Meja::where('venue_id', $venueId)
+                ->orderBy('id')
+                ->lockForUpdate()
+                ->get();
+        }
+
+        $eventTables = $venueTables->take($allocatedTables)->values();
+        if ($eventTables->isEmpty()) {
+            return null;
+        }
+
+        $eventTableIds = $eventTables->pluck('id')->toArray();
+
+        // 1. Cek apakah pemain ini sudah memiliki kursi aktif pada jadwal event ini (cegah duplikasi kursi)
+        $existingSeatBooking = Pemesanan::whereIn('meja_id', $eventTableIds)
+            ->where('player_id', $player->id)
+            ->whereDate('tanggal_main', $tanggalMain)
+            ->menempati()
+            ->bentrok($mulaiStr, $selesaiStr)
+            ->with(['meja', 'detailPemesanans'])
+            ->first();
+
+        if ($existingSeatBooking) {
+            $tableIndex = $eventTables->search(fn ($m) => $m->id === $existingSeatBooking->meja_id);
+            $mejaLabel = $tableIndex !== false ? ('Meja ' . ($tableIndex + 1)) : ($existingSeatBooking->meja?->nomor_meja ?? 'Meja 1');
+            $seatCode = $existingSeatBooking->detailPemesanans->first()?->posisi_kursi ?? 'ton';
+
+            return [
+                'pemesanan_id' => $existingSeatBooking->id,
+                'kode_booking' => $existingSeatBooking->kode_booking,
+                'meja_id' => $existingSeatBooking->meja_id,
+                'meja_label' => $mejaLabel,
+                'posisi_kursi' => $seatCode,
+                'kursi_label' => self::SEAT_LABELS[$seatCode] ?? strtoupper($seatCode),
+            ];
+        }
+
+        // 2. Kumpulkan seluruh kursi yang sedang terisi pada meja-meja event ini
+        $activeBookings = Pemesanan::whereIn('meja_id', $eventTableIds)
+            ->whereDate('tanggal_main', $tanggalMain)
+            ->menempati()
+            ->bentrok($mulaiStr, $selesaiStr)
+            ->with('detailPemesanans')
+            ->lockForUpdate()
+            ->get();
+
+        $occupiedSeatsByTable = [];
+        foreach ($activeBookings as $bk) {
+            foreach ($bk->detailPemesanans as $det) {
+                if (! empty($det->posisi_kursi)) {
+                    $occupiedSeatsByTable[$bk->meja_id][strtolower(trim($det->posisi_kursi))] = true;
+                }
+            }
+        }
+
+        // 3. Cari kursi kosong pertama dengan urutan: Timur (ton) -> Utara (pei) -> Barat (sha) -> Selatan (nan)
+        $chosenMeja = null;
+        $chosenTableIndex = 0;
+        $chosenSeat = null;
+
+        foreach ($eventTables as $idx => $meja) {
+            $occupiedOnTable = $occupiedSeatsByTable[$meja->id] ?? [];
+            if (count($occupiedOnTable) >= (int) ($meja->kapasitas ?: 4)) {
+                continue; // Meja ini penuh 4/4, lanjut ke meja berikutnya
+            }
+
+            foreach (self::AUTO_SEAT_ORDER as $seatCode) {
+                if (empty($occupiedOnTable[$seatCode])) {
+                    $chosenMeja = $meja;
+                    $chosenTableIndex = $idx;
+                    $chosenSeat = $seatCode;
+                    break 2;
+                }
+            }
+        }
+
+        if (! $chosenMeja || ! $chosenSeat) {
+            return null;
+        }
+
+        // 4. Buat record Pemesanan + DetailPemesanan + Pembayaran agar kursi langsung terisi di denah & Desk Wasit
+        $digits = preg_replace('/\D/', '', (string) ($event->biaya ?? ''));
+        $numericPrice = $digits !== '' ? (int) $digits : 150000;
+
+        $pemesanan = Pemesanan::create([
+            'player_id' => $player->id,
+            'meja_id' => $chosenMeja->id,
+            'event_id' => $event->id,
+            'tanggal_pemesanan' => now()->toDateString(),
+            'tanggal_main' => $tanggalMain,
+            'waktu_mulai' => $mulaiStr,
+            'waktu_selesai' => $selesaiStr,
+            'jumlah_pemain' => 1,
+            'jenis_pemesanan' => 'Competitive',
+            'status_pemesanan' => 'confirmed',
+            'durasi_jam' => $durasiJam,
+        ]);
+        $kodeBooking = sprintf('MJY-BOK-%05d', $pemesanan->id);
+        $pemesanan->update(['kode_booking' => $kodeBooking]);
+
+        DetailPemesanan::create([
+            'pemesanan_id' => $pemesanan->id,
+            'player_id' => $player->id,
+            'status_kehadiran' => 'pending',
+            'posisi_kursi' => $chosenSeat,
+        ]);
+
+        Pembayaran::create([
+            'pemesanan_id' => $pemesanan->id,
+            'tanggal_pembayaran' => null,
+            'jumlah' => $numericPrice,
+            'metode_pembayaran' => 'Bayar Nanti / Tunai di Kasir',
+            'status' => 'pending',
+            'order_id' => $kodeBooking . '-' . strtoupper(Str::random(5)),
+            'expires_at' => Carbon::parse($tanggalMain . ' 23:59:59')->addDay(),
+        ]);
+
+        $mejaLabel = 'Meja ' . ($chosenTableIndex + 1);
+
+        return [
+            'pemesanan_id' => $pemesanan->id,
+            'kode_booking' => $kodeBooking,
+            'meja_id' => $chosenMeja->id,
+            'meja_label' => $mejaLabel,
+            'posisi_kursi' => $chosenSeat,
+            'kursi_label' => self::SEAT_LABELS[$chosenSeat] ?? strtoupper($chosenSeat),
+        ];
     }
 
     /**
@@ -398,6 +681,16 @@ class EventController extends Controller
         // Handle input alokasi meja (1 meja = 4 kursi pemain Mahjong)
         if ($request->filled('jumlah_meja')) {
             $mejaCount = max(1, (int)$request->input('jumlah_meja'));
+            if (!empty($validated['venue_id'])) {
+                $venueAvailableTables = \App\Models\Meja::where('venue_id', $validated['venue_id'])->count();
+                if ($venueAvailableTables > 0 && $mejaCount > $venueAvailableTables) {
+                    return response()->json([
+                        'success' => false,
+                        'message' => "Alokasi meja event ({$mejaCount} meja) melebihi kapasitas meja yang tersedia pada venue ini ({$venueAvailableTables} meja).",
+                        'errors' => ['jumlah_meja' => ["Maksimal {$venueAvailableTables} meja tersedia di venue terpilih."]],
+                    ], 422);
+                }
+            }
             $seatsCount = $mejaCount * 4;
             $validated['kuota'] = "{$seatsCount} Kursi ({$mejaCount} Meja)";
         } elseif (empty($validated['kuota'])) {
@@ -495,6 +788,17 @@ class EventController extends Controller
         // Handle update alokasi meja (1 meja = 4 kursi pemain Mahjong)
         if ($request->filled('jumlah_meja')) {
             $mejaCount = max(1, (int)$request->input('jumlah_meja'));
+            $targetVenueId = $validated['venue_id'] ?? $event->venue_id;
+            if (!empty($targetVenueId)) {
+                $venueAvailableTables = \App\Models\Meja::where('venue_id', $targetVenueId)->count();
+                if ($venueAvailableTables > 0 && $mejaCount > $venueAvailableTables) {
+                    return response()->json([
+                        'success' => false,
+                        'message' => "Alokasi meja event ({$mejaCount} meja) melebihi kapasitas meja yang tersedia pada venue ini ({$venueAvailableTables} meja).",
+                        'errors' => ['jumlah_meja' => ["Maksimal {$venueAvailableTables} meja tersedia di venue terpilih."]],
+                    ], 422);
+                }
+            }
             $seatsCount = $mejaCount * 4;
             $validated['kuota'] = "{$seatsCount} Kursi ({$mejaCount} Meja)";
         }
@@ -556,11 +860,6 @@ class EventController extends Controller
             ], 404);
         }
 
-        // Hapus file foto dari storage jika tersimpan secara lokal
-        if ($event->foto && str_starts_with($event->foto, '/storage/')) {
-            $oldPath = str_replace('/storage/', '', $event->foto);
-            Storage::disk('public')->delete($oldPath);
-        }
         $namaEvent = $event->nama_event;
 
         DB::transaction(function () use ($event) {
@@ -632,6 +931,11 @@ class EventController extends Controller
      */
     private function parseEventCapacity(?string $kuota): int
     {
+        return self::parseEventSeatsCapacity($kuota);
+    }
+
+    public static function parseEventSeatsCapacity(?string $kuota): int
+    {
         $kuotaStr = (string)($kuota ?? '');
         if (preg_match('/(\d+)\s*(?:kursi|seat|orang|player|peserta)/i', $kuotaStr, $seatMatches)) {
             return max(4, (int)$seatMatches[1]);
@@ -647,6 +951,15 @@ class EventController extends Controller
             return max(4, (int)$matches[1]);
         }
         return 16;
+    }
+
+    public static function parseEventTableCount(?string $kuota): int
+    {
+        $kuotaStr = (string)($kuota ?? '');
+        if (preg_match('/(\d+)\s*(?:meja|table)/i', $kuotaStr, $mejaMatches)) {
+            return max(1, (int)$mejaMatches[1]);
+        }
+        return max(1, (int)ceil(self::parseEventSeatsCapacity($kuotaStr) / 4));
     }
 
     /**

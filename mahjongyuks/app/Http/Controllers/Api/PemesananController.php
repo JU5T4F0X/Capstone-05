@@ -103,7 +103,30 @@ class PemesananController extends Controller
             ['tanggal_daftar' => now(), 'status' => 'active']
         );
 
-        $eventId = !empty($d['event_id']) ? (int) $d['event_id'] : null;
+        $eventId = !empty($d['event_id'])
+            ? (int) $d['event_id']
+            : ($request->filled('event_id') ? (int) $request->input('event_id') : null);
+
+        // ── VALIDASI KESESUAIAN MEJA DENGAN ALOKASI EVENT (JIKA PEMESANAN EVENT) ──
+        if ($eventId) {
+            $eventForCheck = Event::find($eventId);
+            if ($eventForCheck && $eventForCheck->venue_id) {
+                $maxEventTables = EventController::parseEventTableCount($eventForCheck->kuota);
+                $allowedEventMejaIds = Meja::where('venue_id', $eventForCheck->venue_id)
+                    ->orderBy('id')
+                    ->limit($maxEventTables)
+                    ->pluck('id')
+                    ->map(fn ($id) => (int) $id)
+                    ->toArray();
+
+                if (!empty($allowedEventMejaIds) && !in_array((int) $d['meja_id'], $allowedEventMejaIds, true)) {
+                    return response()->json([
+                        'success' => false,
+                        'message' => 'Meja yang dipilih tidak termasuk dalam alokasi meja untuk event ini.',
+                    ], 422);
+                }
+            }
+        }
 
         // ── CEK 1 PEMAIN HANYA BOLEH 1 KURSI PER SESI/JADWAL (CEGAH DOUBLE-BOOKING) ──
         $existingBooking = Pemesanan::where('player_id', $player->id)
@@ -426,6 +449,24 @@ class PemesananController extends Controller
         $pemesanan->update(['status_pemesanan' => 'cancelled']);
         $pemesanan->pembayaran?->update(['status' => 'failed']);
 
+        // Sinkronkan pembatalan ke EventPendaftaran jika pemesanan ini berada pada jadwal Event aktif di venue terkait
+        $pemesanan->loadMissing('meja');
+        if ($pemesanan->meja && $pemesanan->tanggal_main) {
+            $matchingEvents = Event::where('venue_id', $pemesanan->meja->venue_id)
+                ->whereDate('tanggal_event', $pemesanan->tanggal_main)
+                ->where('waktu_mulai', '<', $pemesanan->waktu_selesai)
+                ->where('waktu_selesai', '>', $pemesanan->waktu_mulai)
+                ->pluck('id')
+                ->toArray();
+
+            if (!empty($matchingEvents)) {
+                EventPendaftaran::whereIn('event_id', $matchingEvents)
+                    ->where('player_id', $pemesanan->player_id)
+                    ->where('status_pendaftaran', '!=', 'batal')
+                    ->update(['status_pendaftaran' => 'batal']);
+            }
+        }
+
         return response()->json([
             'success' => true,
             'message' => 'Pemesanan berhasil dibatalkan.',
@@ -593,6 +634,24 @@ class PemesananController extends Controller
 
         $pemesanan->update(['status_pemesanan' => 'cancelled']);
         $pemesanan->pembayaran?->update(['status' => 'failed']);
+
+        // Sinkronkan pembatalan ke EventPendaftaran jika pemesanan ini berada pada jadwal Event aktif di venue terkait
+        $pemesanan->loadMissing('meja');
+        if ($pemesanan->meja && $pemesanan->tanggal_main) {
+            $matchingEvents = Event::where('venue_id', $pemesanan->meja->venue_id)
+                ->whereDate('tanggal_event', $pemesanan->tanggal_main)
+                ->where('waktu_mulai', '<', $pemesanan->waktu_selesai)
+                ->where('waktu_selesai', '>', $pemesanan->waktu_mulai)
+                ->pluck('id')
+                ->toArray();
+
+            if (!empty($matchingEvents)) {
+                EventPendaftaran::whereIn('event_id', $matchingEvents)
+                    ->where('player_id', $pemesanan->player_id)
+                    ->where('status_pendaftaran', '!=', 'batal')
+                    ->update(['status_pendaftaran' => 'batal']);
+            }
+        }
 
         return response()->json([
             'success' => true,

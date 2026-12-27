@@ -88,14 +88,18 @@ class Pemesanan extends Model
     }
 
     /**
-     * Isolasi pemesanan berdasarkan jadwal/event agar peserta antar jadwal tidak tercampur.
+     * Isolasi pemesanan berdasarkan jadwal/event namun tetap memperhitungkan kursi fisik
+     * reguler (event_id NULL) pada jam yang sama agar kursi tidak dipesan ganda.
      */
     public function scopeUntukEvent(Builder $query, ?int $eventId): Builder
     {
         if ($eventId) {
-            return $query->where('event_id', $eventId);
+            return $query->where(function ($q) use ($eventId) {
+                $q->where('event_id', $eventId)
+                  ->orWhereNull('event_id');
+            });
         }
 
-        return $query->whereNull('event_id');
+        return $query;
     }
 }

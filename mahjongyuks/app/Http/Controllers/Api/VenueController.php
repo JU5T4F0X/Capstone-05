@@ -99,7 +99,7 @@ class VenueController extends Controller
             for ($i = 1; $i <= $tableCount; $i++) {
                 Meja::create([
                     'venue_id' => $venue->id,
-                    'nomor_meja' => sprintf('Meja %02d (%s)', $i, explode(' ', $venue->nama_venue)[0]),
+                    'nomor_meja' => 'Meja ' . $i,
                     'kapasitas' => 4,
                     'status' => 'tersedia',
                 ]);
@@ -180,7 +180,7 @@ class VenueController extends Controller
                             $nextIndex = $maxNum + $i;
                             Meja::create([
                                 'venue_id' => $venue->id,
-                                'nomor_meja' => sprintf('Meja %02d (%s)', $nextIndex, $venueSuffix),
+                                'nomor_meja' => 'Meja ' . $nextIndex,
                                 'kapasitas' => 4,
                                 'status' => 'tersedia',
                             ]);
@@ -345,25 +345,15 @@ class VenueController extends Controller
         ];
 
         if ($includeMejas) {
-            if ($venue->relationLoaded('mejas')) {
-                $result['mejas'] = $venue->mejas->map(function ($meja) {
-                    return [
-                        'id' => $meja->id,
-                        'nomor_meja' => $meja->nomor_meja,
-                        'kapasitas' => $meja->kapasitas,
-                        'status' => $meja->status,
-                    ];
-                });
-            } else {
-                $result['mejas'] = $venue->mejas()->get()->map(function ($meja) {
-                    return [
-                        'id' => $meja->id,
-                        'nomor_meja' => $meja->nomor_meja,
-                        'kapasitas' => $meja->kapasitas,
-                        'status' => $meja->status,
-                    ];
-                });
-            }
+            $rawMejas = $venue->relationLoaded('mejas') ? $venue->mejas : $venue->mejas()->orderBy('id', 'asc')->get();
+            $result['mejas'] = $rawMejas->values()->map(function ($meja, $idx) {
+                return [
+                    'id' => $meja->id,
+                    'nomor_meja' => self::formatMejaDisplayName($meja->nomor_meja, $idx + 1),
+                    'kapasitas' => $meja->kapasitas,
+                    'status' => $meja->status,
+                ];
+            });
 
             // Temukan event yang terafiliasi dengan venue ini
             $relatedEvents = Event::where('venue_id', $venue->id)->orderBy('tanggal_event', 'asc')->get();
@@ -380,5 +370,17 @@ class VenueController extends Controller
         }
 
         return $result;
+    }
+
+    /**
+     * Format penamaan meja seragam menjadi "Meja 1", "Meja 2", dst. tanpa suffix venue atau leading zero.
+     */
+    public static function formatMejaDisplayName(?string $raw, int $fallbackIndex = 1): string
+    {
+        if ($raw && preg_match('/(\d+)/', $raw, $m)) {
+            return 'Meja ' . max(1, (int) $m[1]);
+        }
+
+        return 'Meja ' . max(1, $fallbackIndex);
     }
 }
