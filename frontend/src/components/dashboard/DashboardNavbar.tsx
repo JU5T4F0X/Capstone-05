@@ -6,7 +6,6 @@ import Link from 'next/link';
 import { useRouter, usePathname } from 'next/navigation';
 import { useAuth } from '@/context/AuthContext';
 import {
-  Bell,
   LogOut,
   Shield,
   Home,
@@ -123,19 +122,8 @@ export default function DashboardNavbar({
             </ul>
           </nav>
 
-          {/* 3. Kanan: Notifikasi, Identitas Player & Tombol Logout */}
+          {/* 3. Kanan: Identitas Player & Tombol Logout */}
           <div className="db-header-right">
-            {/* Notification Bell */}
-            <button
-              type="button"
-              className="db-header-icon-btn"
-              title="Notifikasi"
-              aria-label="Notifikasi"
-            >
-              <Bell size={16} />
-              <span className="db-header-notif-dot" />
-            </button>
-
             {/* User Profile Pill & Dropdown */}
             <div className="db-user-profile-wrap">
               <button
