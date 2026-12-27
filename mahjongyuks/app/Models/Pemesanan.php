@@ -18,6 +18,7 @@ class Pemesanan extends Model
     protected $fillable = [
         'player_id',
         'meja_id',
+        'event_id',
         'tanggal_pemesanan',
         'tanggal_main',
         'waktu_mulai',
@@ -40,6 +41,11 @@ class Pemesanan extends Model
     public function meja(): BelongsTo
     {
         return $this->belongsTo(Meja::class);
+    }
+
+    public function event(): BelongsTo
+    {
+        return $this->belongsTo(Event::class);
     }
 
     public function player(): BelongsTo
@@ -79,5 +85,21 @@ class Pemesanan extends Model
     {
         return $query->where('waktu_mulai', '<', $selesai)
             ->where('waktu_selesai', '>', $mulai);
+    }
+
+    /**
+     * Isolasi pemesanan berdasarkan jadwal/event namun tetap memperhitungkan kursi fisik
+     * reguler (event_id NULL) pada jam yang sama agar kursi tidak dipesan ganda.
+     */
+    public function scopeUntukEvent(Builder $query, ?int $eventId): Builder
+    {
+        if ($eventId) {
+            return $query->where(function ($q) use ($eventId) {
+                $q->where('event_id', $eventId)
+                  ->orWhereNull('event_id');
+            });
+        }
+
+        return $query;
     }
 }

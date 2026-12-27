@@ -520,7 +520,7 @@ export class ApiClient {
   // ── Meja Endpoints ────────────────────────────────────────────────────────
   public static async getMejas(params?: {
     venue_id?: number | string;
-    event_id?: number | string;
+    event_id?: number | string | null;
     tanggal_main?: string;
     waktu_mulai?: string;
     durasi_jam?: number;

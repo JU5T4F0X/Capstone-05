@@ -18,6 +18,7 @@ use App\Models\SesiBermain;
 use App\Models\SkorPemain;
 use App\Models\TablePlayer;
 use App\Models\WinRecord;
+use App\Models\Venue;
 use Carbon\Carbon;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -523,6 +524,7 @@ class EventController extends Controller
         $pemesanan = Pemesanan::create([
             'player_id' => $player->id,
             'meja_id' => $chosenMeja->id,
+            'event_id' => $event->id,
             'tanggal_pemesanan' => now()->toDateString(),
             'tanggal_main' => $tanggalMain,
             'waktu_mulai' => $mulaiStr,
@@ -708,7 +710,7 @@ class EventController extends Controller
         $event = Event::create($validated);
         $event->load('venue');
 
-        // Sinkronkan ke SesiBermain jika status event aktif
+        // Sinkronkan ke SesiBermain sesuai status event terbaru
         if (in_array(strtolower($event->status), ['active', 'aktif', 'open']) && $event->tanggal_event) {
             $dateStr = $event->tanggal_event instanceof \DateTimeInterface 
                 ? $event->tanggal_event->format('Y-m-d') 
@@ -734,6 +736,11 @@ class EventController extends Controller
                     'status' => $status,
                 ]
             );
+        } else {
+            // Jika event dibatalkan/selesai/draft, tutup sesi terkait agar tidak muncul di desk wasit
+            SesiBermain::where('event_id', $event->id)
+                ->whereIn('status', ['pending', 'ongoing'])
+                ->update(['status' => 'closed']);
         }
 
         return response()->json([
@@ -799,7 +806,7 @@ class EventController extends Controller
         $event->update($validated);
         $event->load('venue');
 
-        // Sinkronkan ke SesiBermain jika status event aktif
+        // Sinkronkan ke SesiBermain sesuai status event terbaru
         if (in_array(strtolower($event->status), ['active', 'aktif', 'open']) && $event->tanggal_event) {
             $dateStr = $event->tanggal_event instanceof \DateTimeInterface 
                 ? $event->tanggal_event->format('Y-m-d') 
@@ -825,6 +832,11 @@ class EventController extends Controller
                     'status' => $status,
                 ]
             );
+        } else {
+            // Jika event dibatalkan/selesai/draft, tutup sesi terkait agar tidak muncul di desk wasit
+            SesiBermain::where('event_id', $event->id)
+                ->whereIn('status', ['pending', 'ongoing'])
+                ->update(['status' => 'closed']);
         }
 
         return response()->json([
@@ -955,23 +967,31 @@ class EventController extends Controller
      */
     private function formatEvent(Event $event, bool $isDetail = false, ?Player $currentPlayer = null): array
     {
-        // Penentuan venue
-        $venueName = 'Mahjong Lounge Senopati';
-        $venueId = $event->venue_id ?: 2;
-        if ($event->venue) {
-            $venueName = $event->venue->nama_venue;
-            $venueId = $event->venue->id;
-        } elseif ($event->venue_id == 1) {
-            $venueName = 'Alicia Bakery Sedayu City';
-        } elseif ($event->venue_id == 3) {
-            $venueName = 'Green Bamboo Club PIK';
-        } elseif (stripos($event->deskripsi ?? '', 'PIK') !== false || stripos($event->nama_event, 'PIK') !== false) {
-            $venueName = 'Green Bamboo Club PIK';
-            $venueId = 3;
-        } elseif (stripos($event->deskripsi ?? '', 'Sedayu') !== false) {
-            $venueName = 'Alicia Bakery Sedayu City';
-            $venueId = 1;
+        // Penentuan venue secara dinamis berdasarkan relasi database
+        $venueObj = $event->venue;
+        if (! $venueObj && $event->venue_id) {
+            $venueObj = Venue::find($event->venue_id);
         }
+
+        if (! $venueObj) {
+            $desc = ($event->deskripsi ?? '') . ' ' . ($event->nama_event ?? '');
+            if (stripos($desc, 'PIK') !== false) {
+                $venueObj = Venue::where('nama_venue', 'like', '%PIK%')->first();
+            } elseif (stripos($desc, 'Game House') !== false) {
+                $venueObj = Venue::where('nama_venue', 'like', '%Game House%')->first();
+            } elseif (stripos($desc, 'Sedayu') !== false) {
+                $venueObj = Venue::where('nama_venue', 'like', '%Sedayu%')->first();
+            } else {
+                $venueObj = Venue::where('nama_venue', 'like', '%Senopati%')->first();
+            }
+            if (! $venueObj) {
+                $venueObj = Venue::orderBy('id', 'asc')->first();
+            }
+        }
+
+        $venueName = $venueObj ? $venueObj->nama_venue : 'Mahjong Lounge Senopati';
+        $venueId = $venueObj ? $venueObj->id : ($event->venue_id ?: 1);
+        $venueAlamat = $venueObj ? $venueObj->alamat : null;
 
         // Penentuan foto
         $image = $event->foto;
@@ -1043,6 +1063,7 @@ class EventController extends Controller
             'status_label' => ucfirst($event->status),
             'venue' => $venueName,
             'venue_id' => $venueId,
+            'venue_alamat' => $venueAlamat,
             'biaya' => $biaya,
             'kuota' => $kuotaLabel,
             'max_kuota' => $maxCapacity,

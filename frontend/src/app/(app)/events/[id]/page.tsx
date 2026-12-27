@@ -262,7 +262,11 @@ export default function EventDetailPage() {
   };
 
   const status = event ? computeEventStatus(event) : null;
-  const venueId = event?.venue_id || (event?.venue?.includes('PIK') ? 3 : event?.venue?.includes('Sedayu') ? 1 : 2);
+  const venueId = event?.venue_id || (
+    event?.venue?.toLowerCase().includes('pik') ? 4 :
+    event?.venue?.toLowerCase().includes('senopati') ? 3 :
+    event?.venue?.toLowerCase().includes('alicia') || event?.venue?.toLowerCase().includes('sedayu') ? 2 : 1
+  );
 
   const maxQuota = event?.max_kuota || 16;
   const filledQuota = event?.pendaftarans_count || 0;
@@ -808,8 +812,8 @@ export default function EventDetailPage() {
                         price: String(numericPrice),
                         date: event.tanggal_event || '2026-11-05',
                         time: timeStr,
+                        venue_id: String(event.venue_id || venueId),
                         venue: event.venue || 'Game House (Sedayu City Kelapa Gading SCBRC)',
-                        ...(event.venue_id ? { venue_id: String(event.venue_id) } : {}),
                         ...(event.jumlah_meja ? { jumlah_meja: String(event.jumlah_meja) } : {}),
                         type: 'event',
                       });

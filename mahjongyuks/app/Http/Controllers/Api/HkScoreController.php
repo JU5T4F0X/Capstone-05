@@ -78,10 +78,26 @@ class HkScoreController extends Controller
             ->orderBy('waktu_mulai', 'asc');
 
         if ($statusFilter === 'active') {
-            $query->whereIn('status', ['pending', 'ongoing']);
+            // Tampilkan sesi aktif (ongoing / pending untuk jadwal aktif) yang event-nya masih ada & aktif
+            $query->whereIn('status', ['pending', 'ongoing'])
+                  ->where(function ($q) {
+                      $q->whereNull('nama_sesi')
+                        ->orWhere(function ($sub) {
+                            $sub->where('nama_sesi', 'not like', 'Event:%')
+                                ->where('nama_sesi', 'not like', 'Turnamen:%');
+                        })
+                        ->orWhereHas('event', function ($ev) {
+                            $ev->whereIn('status', ['active', 'aktif', 'open']);
+                        });
+                  });
         }
 
-        $sessions = $query->get()->map(function ($s) {
+        $sessions = $query->get()->filter(function ($s) use ($statusFilter) {
+            if ($statusFilter === 'active') {
+                return $s->isCurrentlyPlayable();
+            }
+            return true;
+        })->values()->map(function ($s) {
             $isPlayable = $s->isCurrentlyPlayable();
             $namaSesi = $s->nama_sesi;
             if (!$namaSesi && $s->event) {
@@ -1059,22 +1075,20 @@ class HkScoreController extends Controller
                 : substr((string)$event->tanggal_event, 0, 10);
 
             $waktuSelesai = $event->waktu_selesai ? substr((string)$event->waktu_selesai, 0, 8) : '23:59:00';
-            $endDateTimeStr = $dateStr . ' ' . $waktuSelesai;
 
             try {
-                $endDateTime = Carbon::parse($endDateTimeStr);
-                if (now()->greaterThanOrEqualTo($endDateTime)) {
-                    continue; // Jam selesai sudah lewat
+                $eventDate = Carbon::parse($dateStr)->startOfDay();
+                if ($eventDate->lt(now()->startOfDay())) {
+                    continue; // Event hari-hari sebelumnya sudah lewat
                 }
             } catch (\Throwable $e) {
                 continue;
             }
 
             $waktuMulai = $event->waktu_mulai ? substr((string)$event->waktu_mulai, 0, 8) : '00:00:00';
-            $startDateTimeStr = $dateStr . ' ' . $waktuMulai;
             $status = 'pending';
             try {
-                $startDateTime = Carbon::parse($startDateTimeStr);
+                $startDateTime = Carbon::parse($dateStr . ' ' . $waktuMulai);
                 if (now()->greaterThanOrEqualTo($startDateTime)) {
                     $status = 'ongoing';
                 }
@@ -1206,9 +1220,29 @@ class HkScoreController extends Controller
     protected function autoCloseExpiredSessions(): void
     {
         $now = now();
-        $expiredSessions = SesiBermain::whereIn('status', ['pending', 'ongoing'])->get();
+        $activeSessions = SesiBermain::with('event')
+            ->whereIn('status', ['pending', 'ongoing'])
+            ->get();
 
-        foreach ($expiredSessions as $s) {
+        foreach ($activeSessions as $s) {
+            // 1. Tutup sesi yatim yang event-nya sudah dihapus atau tidak lagi aktif
+            $isOrphanEventSession = !$s->event_id && $s->nama_sesi && (
+                str_starts_with($s->nama_sesi, 'Event:') ||
+                str_starts_with($s->nama_sesi, 'Turnamen:')
+            );
+            $isInactiveEvent = $s->event_id && (
+                !$s->event || !in_array(strtolower((string) $s->event->status), ['active', 'aktif', 'open'], true)
+            );
+
+            if ($isOrphanEventSession || $isInactiveEvent) {
+                $s->update(['status' => 'closed']);
+                GameRound::whereHas('gameTable', function ($q) use ($s) {
+                    $q->where('sesi_id', $s->id);
+                })->where('status', 'berjalan')->update(['status' => 'tidak_selesai']);
+                continue;
+            }
+
+            // 2. Tutup sesi yang sudah melewati waktu selesai
             if (!$s->isCurrentlyPlayable()) {
                 $s->update(['status' => 'closed']);
 
@@ -1218,6 +1252,17 @@ class HkScoreController extends Controller
                 })->where('status', 'berjalan')->update(['status' => 'tidak_selesai']);
 
                 AuditLog::log('close_session_auto', 'SesiBermain', $s->id, ['reason' => 'Waktu sesi telah berakhir']);
+                continue;
+            }
+
+            // 3. Jika sesi masih pending dan sudah memasuki jam mulai, ubah menjadi ongoing
+            if ($s->status === 'pending' && $s->tanggal_permainan && $s->waktu_mulai) {
+                try {
+                    $startDateTime = Carbon::parse($s->tanggal_permainan->format('Y-m-d') . ' ' . substr((string) $s->waktu_mulai, 0, 8));
+                    if ($now->greaterThanOrEqualTo($startDateTime)) {
+                        $s->update(['status' => 'ongoing']);
+                    }
+                } catch (\Throwable $e) {}
             }
         }
     }
@@ -1446,6 +1491,7 @@ class HkScoreController extends Controller
             $venueTableIds = $venueTables->pluck('id')->filter()->toArray();
             $slotBookings = Pemesanan::whereIn('meja_id', $venueTableIds)
                 ->whereDate('tanggal_main', $dateStr)
+                ->untukEvent($event->id)
                 ->where(function ($q) use ($waktuMulai, $waktuSelesai) {
                     $q->where('waktu_mulai', '<', $waktuSelesai)
                       ->where('waktu_selesai', '>', $waktuMulai);
@@ -1763,5 +1809,56 @@ class HkScoreController extends Controller
         }
 
         return $tables;
+    }
+
+    /**
+     * Ambil seluruh player_id valid untuk suatu event/jadwal (gabungan EventPendaftaran & Pemesanan terkonfirmasi)
+     * beserta preferensi posisi kursi mata angin dari pemesanan.
+     */
+    protected function getEventPlayerIdsAndSeats(int $eventId): array
+    {
+        $windMap = [
+            'ton' => 'East',
+            'nan' => 'South',
+            'sha' => 'West',
+            'pei' => 'North',
+        ];
+
+        $playerIds = collect();
+        $preferredWinds = [];
+
+        // 1. Dari pemesanan meja/kursi yang sudah terkonfirmasi atau lunas
+        $bookings = Pemesanan::where('event_id', $eventId)
+            ->whereIn('status_pemesanan', ['confirmed', 'paid'])
+            ->with(['detailPemesanans'])
+            ->orderBy('id', 'asc')
+            ->get();
+
+        foreach ($bookings as $bk) {
+            if ($bk->player_id) {
+                $playerIds->push((int) $bk->player_id);
+            }
+            foreach ($bk->detailPemesanans as $detail) {
+                $pid = (int) ($detail->player_id ?: $bk->player_id);
+                if ($pid) {
+                    $playerIds->push($pid);
+                    $pos = strtolower((string) ($detail->posisi_kursi ?? ''));
+                    if (isset($windMap[$pos]) && !isset($preferredWinds[$pid])) {
+                        $preferredWinds[$pid] = $windMap[$pos];
+                    }
+                }
+            }
+        }
+
+        // 2. Dari pendaftaran event langsung
+        $regPlayerIds = EventPendaftaran::where('event_id', $eventId)
+            ->whereIn('status_pendaftaran', ['terdaftar', 'hadir'])
+            ->pluck('player_id')
+            ->filter()
+            ->map(fn ($id) => (int) $id);
+
+        $playerIds = $playerIds->merge($regPlayerIds)->filter()->unique()->values()->toArray();
+
+        return [$playerIds, $preferredWinds];
     }
 }

@@ -81,12 +81,18 @@ function PemesananContent() {
   const portalParam = searchParams.get('portal'); // 'jadwal' | 'event' | 'reguler' | null
   const scheduleIdParam = searchParams.get('schedule_id');
   const eventIdParam = searchParams.get('event_id');
+  const rawPortalEventId = eventIdParam || scheduleIdParam || '';
+  const effectiveEventId = /^\d+$/.test(rawPortalEventId)
+    ? rawPortalEventId
+    : (rawPortalEventId.startsWith('ev-') && /^\d+$/.test(rawPortalEventId.slice(3))
+        ? rawPortalEventId.slice(3)
+        : null);
   const titleParam = searchParams.get('title');
   const priceParam = searchParams.get('price');
   const dateParam = searchParams.get('date');
   const timeParam = searchParams.get('time');
-  const venueParam = searchParams.get('venue');
   const venueIdParam = searchParams.get('venue_id');
+  const venueParam = searchParams.get('venue');
   const jumlahMejaParam = searchParams.get('jumlah_meja');
   const typeParam = searchParams.get('type');
 
@@ -238,8 +244,8 @@ function PemesananContent() {
       try {
         const [venuesRes, eventRes] = await Promise.all([
           ApiClient.getVenues().catch(() => ({ success: false, data: [] as any[] })),
-          eventIdParam
-            ? ApiClient.getEventById(eventIdParam).catch(() => ({ success: false, data: null as any }))
+          effectiveEventId
+            ? ApiClient.getEventById(effectiveEventId).catch(() => ({ success: false, data: null as any }))
             : Promise.resolve({ success: false, data: null as any }),
         ]);
 
@@ -280,9 +286,12 @@ function PemesananContent() {
             venueList.find((v) => (v.nama_venue || '').toLowerCase().includes(targetVenueName) || targetVenueName.includes((v.nama_venue || '').toLowerCase()));
         }
 
-        // Prioritas 4 (Default reguler non-event): toko utama Sedayu City atau venue pertama
+        // Prioritas 4 (Default reguler non-event): toko utama Sedayu City / Game House atau venue pertama
         if (!matchedVenue && venueList.length > 0) {
-          matchedVenue = venueList.find((v) => (v.nama_venue || '').toLowerCase().includes('sedayu')) || venueList[0];
+          matchedVenue =
+            venueList.find((v) => (v.nama_venue || '').toLowerCase().includes('sedayu')) ||
+            venueList.find((v) => (v.nama_venue || '').toLowerCase().includes('game house')) ||
+            venueList[0];
         }
 
         if (matchedVenue) {
@@ -304,7 +313,7 @@ function PemesananContent() {
     return () => {
       cancelled = true;
     };
-  }, [eventIdParam, venueIdParam, venueParam, dateParam]);
+  }, [effectiveEventId, venueIdParam, venueParam, dateParam]);
 
   // Sinkronkan selectedVenue saat selectedVenueId berubah
   useEffect(() => {
@@ -316,12 +325,12 @@ function PemesananContent() {
 
   // ── 2. Fetch Meja Asli & Status Kursi Terisi dari Backend (Bukan Hardcode) ──
   useEffect(() => {
-    if (!venueResolved || (!selectedVenueId && !eventIdParam)) return;
+    if (!venueResolved || (!selectedVenueId && !effectiveEventId)) return;
     setLoadingTables(true);
 
     ApiClient.getMejas({
       venue_id: selectedVenueId || undefined,
-      event_id: eventIdParam || undefined,
+      event_id: effectiveEventId || undefined,
       tanggal_main: selectedDate,
       waktu_mulai: selectedTime,
       durasi_jam: durationHours,
@@ -424,7 +433,7 @@ function PemesananContent() {
     }).catch(() => {}).finally(() => {
       setLoadingTables(false);
     });
-  }, [venueResolved, selectedVenueId, eventIdParam, eventTableLimit, venueParam, selectedDate, selectedTime, durationHours, selectedVenue]);
+  }, [venueResolved, selectedVenueId, effectiveEventId, eventTableLimit, venueParam, selectedDate, selectedTime, durationHours, selectedVenue]);
 
   // Deteksi apakah user yang sedang login sudah memiliki kursi aktif pada jadwal/slot ini
   const userActiveBooking = useMemo(() => {
@@ -512,8 +521,10 @@ function PemesananContent() {
         ApiClient.getMyBookings(),
       ]);
 
-      if (resEvent.status === 'fulfilled' && resEvent.value.success && resEvent.value.data) {
+      if (resEvent.status === 'fulfilled' && resEvent.value.success && Array.isArray(resEvent.value.data)) {
         setRegistrations(resEvent.value.data);
+      } else {
+        setRegistrations([]);
       }
 
       if (resBookings.status === 'fulfilled' && resBookings.value.success && resBookings.value.data) {
@@ -529,18 +540,24 @@ function PemesananContent() {
           const total = p.pembayaran?.jumlah || (p.jenis_pemesanan === 'Competitive' ? 125000 : 95000);
           const cleanDate = p.tanggal_main ? String(p.tanggal_main).split('T')[0] : '';
 
+          const cleanTableNum = (p.meja?.nomor_meja || 'Meja 1').replace(/^Meja\s*0*(\d+).*/i, 'Meja $1');
+          const venueIsSedayu = (p.meja?.venue?.nama_venue || '').toLowerCase().includes('sedayu') || (p.meja?.venue?.nama_venue || '').toLowerCase().includes('game house');
+          const titleText = p.event?.nama_event
+            ? `${p.event.nama_event} (${p.event.jenis_event === 'Non-Event' ? 'Jadwal' : 'Event'})`
+            : (p.jenis_pemesanan === 'Competitive'
+                ? 'Sesi Pertandingan Kompetitif Hong Kong Style'
+                : 'Sesi Sparing Casual Hong Kong Style');
+
           return {
             id: p.kode_booking || `MJY-BOK-${String(p.id).padStart(5, '0')}`,
             pemesananId: p.id,
             userId: p.player?.user_id || p.player?.user?.id || null,
             playerId: p.player_id,
             type: 'meja' as const,
-            title: p.jenis_pemesanan === 'Competitive'
-              ? 'Sesi Pertandingan Kompetitif Hong Kong Style'
-              : 'Sesi Sparing Casual Hong Kong Style',
+            title: titleText,
             venue: p.meja?.venue?.nama_venue || 'Alicia Bakery Sedayu City (Game House MahjongYuks)',
             address: p.meja?.venue?.alamat || 'Sedayu City Kelapa Gading SCBRC Blok C No. 18, Jakarta Utara',
-            table: `${p.meja?.nomor_meja || 'Meja 01'} (Meja Otomatis Empat Sisi)`,
+            table: `${cleanTableNum} (${venueIsSedayu ? 'Meja Otomatis Empat Sisi' : 'Set Mahjong Manual & Mat Standar'})`,
             seatKanji: windInfo.kanji,
             seatName: windInfo.name,
             seatPosition: kursi,
@@ -713,13 +730,13 @@ function PemesananContent() {
       // 2. Buat pesanan & kunci kursi di backend (cepat, ~150ms)
       const pesanan = await buatPesanan({
         meja_id: selectedTableId,
+        ...(effectiveEventId ? { event_id: Number(effectiveEventId) } : {}),
         tanggal_main: selectedDate,
         waktu_mulai: selectedTime.slice(0, 5),
         durasi_jam: durationHours,
         jenis_pemesanan: mode,
         kursi_pilihan: selectedSeat,
         total_biaya: totalPrice,
-        ...(eventIdParam ? { event_id: Number(eventIdParam) } : {}),
       });
 
       const currentTable = tables.find((t) => t.id === selectedTableId);
@@ -1076,8 +1093,8 @@ function PemesananContent() {
       title: isScheduledPortal
         ? `${scheduleTitle} (${portalParam === 'event' ? 'Event' : 'Sesi Terjadwal'})`
         : (mode === 'Competitive' ? 'Sesi Pertandingan Kompetitif Hong Kong Style' : 'Sesi Sparing Casual Hong Kong Style'),
-      venue: venueParam || 'Alicia Bakery Sedayu City (Game House MahjongYuks)',
-      address: 'Sedayu City Kelapa Gading SCBRC Blok C No. 18, Jakarta Utara',
+      venue: selectedVenue?.nama_venue || venueParam || 'Game House (Sedayu City)',
+      address: selectedVenue?.alamat || 'Sedayu City Kelapa Gading SCBRC Blok C No. 18, Jakarta Utara',
       table: `${currentTable?.nomor} (${currentTable?.tipe})`,
       seatKanji: windInfo.kanji,
       seatName: windInfo.name,
