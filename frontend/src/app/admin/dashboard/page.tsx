@@ -6,6 +6,7 @@ import React, { useState, useEffect, Suspense, useMemo } from 'react';
 import { useSearchParams, useRouter } from 'next/navigation';
 import AdminEventManager from '@/components/admin/AdminEventManager';
 import AdminVenueManager from '@/components/admin/AdminVenueManager';
+import AdminPromoManager from '@/components/admin/AdminPromoManager';
 import AdminScoreManager from '@/components/admin/AdminScoreManager';
 import FinancialAnalyticsPanel, { FinancialStatsData } from '@/components/admin/FinancialAnalyticsPanel';
 import Image from 'next/image';
@@ -41,6 +42,7 @@ import {
   UserCheck,
   AlertTriangle,
   ArrowRightLeft,
+  Megaphone,
 } from 'lucide-react';
 
 interface Transaction {
@@ -77,7 +79,7 @@ interface Booking {
   amount: string;
 }
 
-type AdminTab = 'overview' | 'event' | 'venue' | 'pemesanan' | 'pembayaran' | 'skor' | 'profil';
+type AdminTab = 'overview' | 'event' | 'venue' | 'promosi' | 'pemesanan' | 'pembayaran' | 'skor' | 'profil';
 
 function formatIndonesianEventDate(dateStr?: string | null, fallbackFormatted?: string | null): string {
   if (dateStr) {
@@ -270,7 +272,7 @@ function AdminDashboardContent() {
   // Active module tab synced with search param 'tab'
   const tabParam = searchParams.get('tab') as AdminTab | null;
   const [activeTab, setActiveTab] = useState<AdminTab>(
-    tabParam && ['overview', 'event', 'venue', 'pemesanan', 'pembayaran', 'skor', 'profil'].includes(tabParam)
+    tabParam && ['overview', 'event', 'venue', 'promosi', 'pemesanan', 'pembayaran', 'skor', 'profil'].includes(tabParam)
       ? tabParam
       : 'overview'
   );
@@ -290,7 +292,7 @@ function AdminDashboardContent() {
   }, [router]);
 
   useEffect(() => {
-    if (tabParam && ['overview', 'event', 'venue', 'pemesanan', 'pembayaran', 'skor', 'profil'].includes(tabParam)) {
+    if (tabParam && ['overview', 'event', 'venue', 'promosi', 'pemesanan', 'pembayaran', 'skor', 'profil'].includes(tabParam)) {
       setActiveTab(tabParam);
     } else {
       setActiveTab('overview');
@@ -867,6 +869,15 @@ function AdminDashboardContent() {
 
               <button
                 type="button"
+                onClick={() => switchTab('promosi')}
+                className={`adm-nav-link ${activeTab === 'promosi' ? 'active' : ''}`}
+              >
+                <Megaphone size={15} />
+                <span>Promosi</span>
+              </button>
+
+              <button
+                type="button"
                 onClick={() => switchTab('pemesanan')}
                 className={`adm-nav-link ${activeTab === 'pemesanan' ? 'active' : ''}`}
               >
@@ -982,6 +993,7 @@ function AdminDashboardContent() {
               { id: 'overview', label: 'Dashboard', icon: Layers },
               { id: 'event', label: 'Event', icon: Calendar },
               { id: 'venue', label: 'Venue', icon: Building },
+              { id: 'promosi', label: 'Kelola Promosi', icon: Megaphone },
               { id: 'pemesanan', label: 'Pemesanan', icon: Ticket },
               { id: 'pembayaran', label: 'Pembayaran', icon: CreditCard },
               { id: 'skor', label: 'Skor', icon: Award },
@@ -1087,6 +1099,15 @@ function AdminDashboardContent() {
                     >
                       <Building size={15} />
                       <span>Tambah Venue</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => switchTab('promosi')}
+                      className="adm-btn-secondary"
+                    >
+                      <Megaphone size={15} />
+                      <span>Kelola Promosi</span>
                     </button>
 
                     <button
@@ -1721,6 +1742,11 @@ function AdminDashboardContent() {
             {/* ════ TAB 3: KELOLA VENUE ════ */}
             {activeTab === 'venue' && (
               <AdminVenueManager />
+            )}
+
+            {/* ════ TAB 3B: KELOLA PROMOSI & IKLAN ════ */}
+            {activeTab === 'promosi' && (
+              <AdminPromoManager />
             )}
 
             {/* ════ TAB 4: KELOLA PEMESANAN ════ */}

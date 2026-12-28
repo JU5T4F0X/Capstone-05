@@ -7,6 +7,7 @@ use App\Http\Controllers\Api\JadwalController;
 use App\Http\Controllers\Api\MejaController;
 use App\Http\Controllers\Api\PembayaranController;
 use App\Http\Controllers\Api\PemesananController;
+use App\Http\Controllers\Api\PromosiController;
 use App\Http\Controllers\Api\SkorLeaderboardController;
 use App\Http\Controllers\Api\HkScoreController;
 use Illuminate\Http\Request;
@@ -36,6 +37,10 @@ Route::get('/events/{id}', [EventController::class, 'show']);
 // Modul Venue (Publik: Melihat daftar venue & meja)
 Route::get('/venues', [VenueController::class, 'index']);
 Route::get('/venues/{id}', [VenueController::class, 'show']);
+
+// Modul Promosi & Iklan (Publik & Pemain: Melihat promosi aktif)
+Route::get('/promosis', [PromosiController::class, 'index']);
+Route::get('/promosis/{id}', [PromosiController::class, 'show']);
 
 // Modul Jadwal & Meja (Publik: Melihat ketersediaan meja)
 Route::get('/jadwal', [JadwalController::class, 'index']);
@@ -117,6 +122,13 @@ Route::middleware(['auth:sanctum', 'role:admin'])->group(function () {
     Route::put('/venues/{id}', [VenueController::class, 'update']);
     Route::post('/venues/{id}', [VenueController::class, 'update']);
     Route::delete('/venues/{id}', [VenueController::class, 'destroy']);
+
+    // Manajemen Promosi & Iklan (Admin CRUD)
+    Route::post('/promosis', [PromosiController::class, 'store']);
+    Route::put('/promosis/{id}', [PromosiController::class, 'update']);
+    Route::post('/promosis/{id}', [PromosiController::class, 'update']);
+    Route::patch('/promosis/{id}/toggle', [PromosiController::class, 'toggleStatus']);
+    Route::delete('/promosis/{id}', [PromosiController::class, 'destroy']);
 
     // Manajemen Pembayaran (Verifikasi & Monitoring Admin)
     Route::get('/pembayarans', [PembayaranController::class, 'index']);

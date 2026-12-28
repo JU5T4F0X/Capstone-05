@@ -140,6 +140,28 @@ export interface ApiJadwalData {
   sesi_permainan: ApiJadwalItem[];
 }
 
+export interface ApiPromosi {
+  id: number;
+  judul: string;
+  mitra: string | null;
+  kategori: string;
+  deskripsi: string | null;
+  benefit_voucher: string | null;
+  harga_promo: string | null;
+  jadwal_promo: string | null;
+  lokasi: string | null;
+  kontak_rsvp: string | null;
+  whatsapp_url: string | null;
+  cta_label: string;
+  cta_url: string;
+  poster: string;
+  urutan: number;
+  is_active: boolean;
+  status_label: string;
+  created_at?: string | null;
+  updated_at?: string | null;
+}
+
 export class ApiClient {
   private static getToken(): string | null {
     if (typeof window === 'undefined') return null;
@@ -370,6 +392,59 @@ export class ApiClient {
 
   public static async deleteVenue(id: string | number): Promise<ApiResponse> {
     return this.request(`/venues/${id}`, {
+      method: 'DELETE',
+    });
+  }
+
+  // Promosi & Iklan Endpoints (Player & Admin CRUD)
+  public static async getPromosis(params?: {
+    q?: string;
+    status?: string;
+    kategori?: string;
+    all?: boolean;
+  }): Promise<ApiResponse<ApiPromosi[]>> {
+    const query = new URLSearchParams();
+    if (params?.q) query.append('q', params.q);
+    if (params?.status) query.append('status', params.status);
+    if (params?.kategori) query.append('kategori', params.kategori);
+    if (params?.all) query.append('all', '1');
+    const qs = query.toString() ? `?${query.toString()}` : '';
+    return this.request<ApiPromosi[]>(`/promosis${qs}`);
+  }
+
+  public static async getPromosiById(id: string | number): Promise<ApiResponse<ApiPromosi>> {
+    return this.request<ApiPromosi>(`/promosis/${id}`);
+  }
+
+  public static async createPromosi(
+    data: FormData | Record<string, unknown>
+  ): Promise<ApiResponse<ApiPromosi>> {
+    const isFormData = typeof FormData !== 'undefined' && data instanceof FormData;
+    return this.request<ApiPromosi>('/promosis', {
+      method: 'POST',
+      body: isFormData ? data : JSON.stringify(data),
+    });
+  }
+
+  public static async updatePromosi(
+    id: string | number,
+    data: FormData | Record<string, unknown>
+  ): Promise<ApiResponse<ApiPromosi>> {
+    const isFormData = typeof FormData !== 'undefined' && data instanceof FormData;
+    return this.request<ApiPromosi>(`/promosis/${id}`, {
+      method: isFormData ? 'POST' : 'PUT',
+      body: isFormData ? data : JSON.stringify(data),
+    });
+  }
+
+  public static async togglePromosiStatus(id: string | number): Promise<ApiResponse<ApiPromosi>> {
+    return this.request<ApiPromosi>(`/promosis/${id}/toggle`, {
+      method: 'PATCH',
+    });
+  }
+
+  public static async deletePromosi(id: string | number): Promise<ApiResponse> {
+    return this.request(`/promosis/${id}`, {
       method: 'DELETE',
     });
   }

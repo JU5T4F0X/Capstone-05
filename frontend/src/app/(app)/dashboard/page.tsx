@@ -3,8 +3,10 @@
 import React, { useState, useEffect } from 'react';
 import ApiClient from '@/lib/api';
 import Image from 'next/image';
+import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useAuth } from '@/context/AuthContext';
+import PlayerPromoShowcase from '@/components/dashboard/PlayerPromoShowcase';
 import {
   History,
   Ticket,
@@ -15,10 +17,6 @@ import {
   X,
   BookOpen,
   Building2,
-  UserCheck,
-  Mail,
-  Hash,
-  Sparkles,
   Trophy,
   Calendar,
   Info,
@@ -47,9 +45,10 @@ export default function DashboardPage() {
   const [bookingSuccess, setBookingSuccess] = useState(false);
   const [selectedVenue, setSelectedVenue] = useState<string>('Mahjong Lounge Senopati');
 
-  // ── LEADERBOARD & RECENT ACTIVITIES ──
+  // ── LEADERBOARD, BOOKINGS & RECENT ACTIVITIES ──
   const [liveLeaderboard, setLiveLeaderboard] = useState<any[]>([]);
   const [recentActivities, setRecentActivities] = useState<any[]>([]);
+  const [activeBookingsCount, setActiveBookingsCount] = useState<number>(0);
 
   useEffect(() => {
     ApiClient.getLeaderboard({ limit: 5 }).then((res) => {
@@ -61,6 +60,15 @@ export default function DashboardPage() {
     ApiClient.getMyGameHistory().then((res) => {
       if (res.success && res.data && res.data.history) {
         setRecentActivities(res.data.history.slice(0, 4));
+      }
+    }).catch(() => {});
+
+    ApiClient.getMyBookings().then((res) => {
+      if (res.success && Array.isArray(res.data)) {
+        const active = res.data.filter(
+          (b) => b.status_pemesanan !== 'cancelled' && b.status_pemesanan !== 'dibatalkan'
+        ).length;
+        setActiveBookingsCount(active);
       }
     }).catch(() => {});
   }, []);
@@ -135,9 +143,6 @@ export default function DashboardPage() {
                   <h1 id="db-hero-heading" className="db-hero-title">
                     <span className="db-hero-name" title={userName}>
                       Halo, {userName.split(' ')[0]}!
-                    </span>
-                    <span className="db-hero-emoji" aria-hidden="true" style={{ display: 'inline-flex', alignItems: 'center' }}>
-                      <Sparkles size={28} color="#E2BC55" strokeWidth={2.2} />
                     </span>
                   </h1>
 
@@ -246,27 +251,34 @@ export default function DashboardPage() {
                   </div>
                 </div>
                 <div className="db-metric-val-row">
-                  <span className="db-metric-num" style={{ fontSize: '18px' }}>0 Sesi</span>
+                  <span className="db-metric-num" style={{ fontSize: '18px' }}>
+                    {activeBookingsCount} Sesi
+                  </span>
                   <span className="db-metric-unit">Aktif</span>
                 </div>
                 <div className="db-metric-footer">
                   <span className="db-metric-tag">Sesi Bermain</span>
-                  <span style={{ color: '#78807B' }}>
-                    Belum Ada Reservasi
+                  <span style={{ color: activeBookingsCount > 0 ? '#15803D' : '#5A675E', fontWeight: activeBookingsCount > 0 ? 600 : 500 }}>
+                    {activeBookingsCount > 0 ? 'Reservasi Terdaftar' : 'Belum Ada Reservasi'}
                   </span>
                 </div>
               </div>
 
             </div>
 
+            {/* ── B2. Menu & Etalase Iklan Promosi Penjualan MahjongYuks ── */}
+            <PlayerPromoShowcase />
+
             {/* ── C. Aktivitas Terbaru (Log Aktivitas & Riwayat) ── */}
             <section>
               <div className="db-section-header">
                 <div>
                   <div className="db-section-subtitle">Log Aktivitas</div>
-                  <h3 className="db-section-title">Aktivitas Terbaru</h3>
+                  <h2 className="db-section-title">Aktivitas Terbaru</h2>
                 </div>
-                <span className="db-panel-link" onClick={() => router.push('/game-history')}>Riwayat Saya ›</span>
+                <Link href="/game-history" className="db-panel-link">
+                  Riwayat Saya ›
+                </Link>
               </div>
 
               <div className="db-activity-card" style={{ padding: recentActivities.length > 0 ? '16px' : undefined }}>
@@ -351,14 +363,14 @@ export default function DashboardPage() {
               <div className="db-panel-header">
                 <div>
                   <div className="db-section-subtitle">Musim Gugur (Autumn 2025)</div>
-                  <h3 className="db-panel-title">Top 5 Leaderboard Komunitas</h3>
+                  <h2 className="db-panel-title">Top 5 Leaderboard Komunitas</h2>
                 </div>
-                <span
+                <Link
+                  href="/leaderboard"
                   className="db-panel-link"
-                  onClick={() => router.push('/leaderboard')}
                 >
                   Seluruh Klasemen ›
-                </span>
+                </Link>
               </div>
 
               <div style={{ display: 'flex', flexDirection: 'column' }}>

@@ -1669,3 +1669,538 @@
     justify-content: space-between;
   }
 }
+
+
+/* ==========================================================================
+   H. IKLAN & PROMOSI PENJUALAN MAHJONGYUKS (DASHBOARD & KATALOG PEMAIN)
+   ========================================================================== */
+
+.db-promo-section {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.db-promo-header-row {
+  align-items: flex-end;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.db-promo-refresh-btn {
+  min-height: 44px;
+}
+
+/* Filter Kategori Tabs pada Dashboard */
+.db-promo-filter-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.db-promo-filter-tab {
+  min-height: 42px;
+  padding: 8px 14px;
+  border-radius: 6px;
+  border: 1px solid #DDD7CB;
+  background-color: #FFFFFF;
+  color: #2B3830;
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+  font-family: inherit;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.db-promo-filter-tab:hover {
+  background-color: #F4EFE6;
+  border-color: #C3B8A3;
+}
+
+.db-promo-filter-tab.active {
+  background-color: #183629;
+  border-color: #183629;
+  color: #FFFFFF;
+}
+
+/* State Box: Loading, Error, Empty */
+.db-promo-state-box {
+  background-color: #FFFFFF;
+  border: 1px solid #E4E0D8;
+  border-radius: 14px;
+  padding: 36px 24px;
+  min-height: 180px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  gap: 8px;
+}
+
+.db-promo-state-error {
+  background-color: #FEF2F2;
+  border-color: #FECACA;
+}
+
+.db-promo-state-title {
+  font-size: 16px;
+  font-weight: 800;
+  color: #141A17;
+}
+
+.db-promo-state-desc {
+  font-size: 13px;
+  color: #4A554E;
+  max-width: 500px;
+  line-height: 1.55;
+  margin: 0 0 8px 0;
+}
+
+/* Layout Utama Promosi: 1 Featured Spotlight + 2-Column Companion Grid */
+.db-promo-layout {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.db-promo-spotlight {
+  display: grid;
+  grid-template-columns: 270px 1fr;
+  background: linear-gradient(135deg, #183629 0%, #1F4535 100%);
+  border: 1px solid rgba(226, 188, 85, 0.32);
+  border-radius: 16px;
+  overflow: hidden;
+  color: #FAF8F5;
+}
+
+.db-promo-spotlight-poster-btn {
+  position: relative;
+  display: block;
+  width: 100%;
+  aspect-ratio: 4 / 5;
+  padding: 0;
+  margin: 0;
+  border: none;
+  border-right: 1px solid rgba(226, 188, 85, 0.2);
+  background-color: #10261D;
+  cursor: pointer;
+  overflow: hidden;
+}
+
+.db-promo-poster-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+  transition: transform 0.2s ease;
+}
+
+.db-promo-spotlight-poster-btn:hover .db-promo-poster-img,
+.db-promo-card-poster-btn:hover .db-promo-poster-img {
+  transform: scale(1.02);
+}
+
+.db-promo-zoom-chip {
+  position: absolute;
+  bottom: 12px;
+  left: 12px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  border-radius: 6px;
+  background-color: rgba(15, 35, 27, 0.88);
+  border: 1px solid rgba(226, 188, 85, 0.45);
+  color: #FAF8F5;
+  font-size: 11.5px;
+  font-weight: 700;
+}
+
+.db-promo-spotlight-content {
+  padding: 26px 30px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+.db-promo-meta-top {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.db-promo-cat-tag {
+  display: inline-block;
+  padding: 4px 10px;
+  border-radius: 4px;
+  background-color: #FAF0D7;
+  color: #584300;
+  font-size: 11.5px;
+  font-weight: 800;
+}
+
+.db-promo-partner-text {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: #E2BC55;
+}
+
+.db-promo-spotlight-title {
+  font-size: 24px;
+  font-weight: 800;
+  color: #FFFFFF;
+  line-height: 1.25;
+  margin: 0;
+}
+
+.db-promo-spotlight-price {
+  font-size: 18px;
+  font-weight: 800;
+  color: #F4D57E;
+}
+
+.db-promo-voucher-box {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 14px;
+  border-radius: 8px;
+  background-color: rgba(250, 240, 215, 0.14);
+  border: 1px solid rgba(226, 188, 85, 0.42);
+  color: #FAF8F5;
+  font-size: 13px;
+  font-weight: 700;
+  align-self: flex-start;
+}
+
+.db-promo-spotlight-desc {
+  font-size: 13.5px;
+  color: #DCE7E0;
+  line-height: 1.6;
+  margin: 0;
+  max-width: 680px;
+}
+
+.db-promo-details-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 12.5px;
+  color: #E6EFEA;
+}
+
+.db-promo-detail-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.db-promo-detail-item svg {
+  color: #E2BC55;
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+
+.db-promo-actions-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-top: 4px;
+}
+
+.db-promo-btn-gold {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 10px 18px;
+  border-radius: 6px;
+  background-color: #E2BC55;
+  border: 1px solid #E2BC55;
+  color: #141A17;
+  font-size: 13px;
+  font-weight: 800;
+  text-decoration: none;
+  cursor: pointer;
+  transition: background-color 0.15s ease;
+}
+
+.db-promo-btn-gold:hover {
+  background-color: #ECCB6E;
+}
+
+.db-promo-btn-outline-light {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  min-height: 44px;
+  padding: 10px 16px;
+  border-radius: 6px;
+  background-color: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(250, 248, 245, 0.34);
+  color: #FFFFFF;
+  font-size: 13px;
+  font-weight: 700;
+  text-decoration: none;
+  cursor: pointer;
+  font-family: inherit;
+  transition: background-color 0.15s ease, border-color 0.15s ease;
+}
+
+.db-promo-btn-outline-light:hover {
+  background-color: rgba(255, 255, 255, 0.16);
+  border-color: #FFFFFF;
+}
+
+/* Companion Showcase Cards (#2, #3, dst.) */
+.db-promo-companion-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 18px;
+}
+
+.db-promo-card {
+  display: grid;
+  grid-template-columns: 176px 1fr;
+  background-color: #FFFFFF;
+  border: 1px solid #DFD9CE;
+  border-radius: 14px;
+  overflow: hidden;
+}
+
+.db-promo-card-poster-btn {
+  display: block;
+  width: 100%;
+  aspect-ratio: 4 / 5;
+  padding: 0;
+  margin: 0;
+  border: none;
+  border-right: 1px solid #EAE5DC;
+  background-color: #183629;
+  cursor: pointer;
+  overflow: hidden;
+}
+
+.db-promo-card-body {
+  padding: 18px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.db-promo-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.db-promo-card-cat {
+  display: inline-block;
+  padding: 3px 8px;
+  border-radius: 4px;
+  background-color: #EBF4F0;
+  border: 1px solid #C8DFD2;
+  color: #183629;
+  font-size: 11px;
+  font-weight: 800;
+  align-self: flex-start;
+}
+
+.db-promo-card-price {
+  font-size: 13.5px;
+  font-weight: 800;
+  color: #183629;
+}
+
+.db-promo-card-title {
+  font-size: 17px;
+  font-weight: 800;
+  color: #141A17;
+  margin: 0;
+  line-height: 1.3;
+}
+
+.db-promo-card-partner {
+  font-size: 12px;
+  font-weight: 700;
+  color: #584300;
+}
+
+.db-promo-card-voucher {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 10px;
+  border-radius: 6px;
+  background-color: #FAF0D7;
+  border: 1px solid #E5CC84;
+  color: #584300;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.db-promo-card-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 12px;
+  color: #3D4942;
+  margin-top: 2px;
+}
+
+.db-promo-card-meta-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+}
+
+.db-promo-card-meta-row svg {
+  color: #183629;
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+
+.db-promo-card-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: auto;
+  padding-top: 8px;
+}
+
+.db-promo-cta-btn {
+  min-height: 44px;
+  text-decoration: none;
+  justify-content: center;
+}
+
+/* Lightbox Modal Poster */
+.db-promo-lightbox-box {
+  max-width: 780px;
+  width: 100%;
+  padding: 24px;
+}
+
+.db-promo-lightbox-grid {
+  display: grid;
+  grid-template-columns: 300px 1fr;
+  gap: 22px;
+  align-items: start;
+  text-align: left;
+}
+
+.db-promo-lightbox-poster-wrap {
+  width: 100%;
+  aspect-ratio: 4 / 5;
+  border-radius: 10px;
+  overflow: hidden;
+  background-color: #183629;
+  border: 1px solid #DFD9CE;
+}
+
+.db-promo-lightbox-img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+}
+
+.db-promo-lightbox-info {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.db-promo-lightbox-title {
+  font-size: 20px;
+  font-weight: 800;
+  color: #141A17;
+  margin: 0;
+  line-height: 1.3;
+}
+
+.db-promo-lightbox-price {
+  font-size: 18px;
+  font-weight: 800;
+  color: #183629;
+}
+
+.db-promo-lightbox-desc {
+  font-size: 13px;
+  color: #3D4942;
+  line-height: 1.6;
+  margin: 0;
+}
+
+.db-promo-lightbox-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-top: 8px;
+}
+
+/* Visible Keyboard Focus States (WCAG / R-32) */
+.db-promo-section a:focus-visible,
+.db-promo-section button:focus-visible {
+  outline: 2px solid #C59B27;
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .db-promo-poster-img {
+    transition: none;
+  }
+}
+
+@media (max-width: 1024px) {
+  .db-promo-companion-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 768px) {
+  .db-promo-spotlight {
+    grid-template-columns: 1fr;
+  }
+
+  .db-promo-spotlight-poster-btn {
+    border-right: none;
+    border-bottom: 1px solid rgba(226, 188, 85, 0.2);
+    max-height: 400px;
+  }
+
+  .db-promo-spotlight-content {
+    padding: 20px;
+  }
+
+  .db-promo-spotlight-title {
+    font-size: 20px;
+  }
+
+  .db-promo-card {
+    grid-template-columns: 1fr;
+  }
+
+  .db-promo-card-poster-btn {
+    border-right: none;
+    border-bottom: 1px solid #EAE5DC;
+    max-height: 360px;
+  }
+
+  .db-promo-lightbox-grid {
+    grid-template-columns: 1fr;
+  }
+}

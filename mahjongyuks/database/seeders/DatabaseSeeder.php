@@ -323,5 +323,8 @@ class DatabaseSeeder extends Seeder
                 );
             }
         }
+
+        // 8. Materi Promosi & Kolaborasi Resmi MahjongYuks
+        $this->call(PromosiSeeder::class);
     }
 }
